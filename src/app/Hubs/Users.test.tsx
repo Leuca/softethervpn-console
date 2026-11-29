@@ -1,10 +1,13 @@
 import * as React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { webcrypto } from "node:crypto";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Users } from "./Users";
-import { extractPkcs12KeyPair } from "@app/utils/pkcs12";
 import { api } from "@app/utils/vpnrpc_settings";
+import { downloadBlob } from "@app/utils/blob_utils";
+import { generateClientCertificate, importPkcs12Certificate } from "@app/utils/clientCertificate";
+import { PendingDraftsProvider } from "@app/managed/pendingDrafts";
 import {
   SELF_SIGNED_CERT_B64,
   SELF_SIGNED_CERT_DER,
@@ -21,9 +24,13 @@ vi.mock("@app/utils/vpnrpc_settings", () => ({
   },
 }));
 
-vi.mock("@app/utils/pkcs12", () => ({
-  extractPkcs12KeyPair: vi.fn(),
-  isPkcs12File: (file: File) => /\.(p12|pfx)$/i.test(file.name),
+vi.mock("@app/utils/clientCertificate", () => ({
+  generateClientCertificate: vi.fn(),
+  importPkcs12Certificate: vi.fn(),
+}));
+vi.mock("@app/utils/blob_utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@app/utils/blob_utils")>()),
+  downloadBlob: vi.fn(),
 }));
 
 const enumUser = api.EnumUser as unknown as Mock;
@@ -31,7 +38,33 @@ const createUser = api.CreateUser as unknown as Mock;
 const deleteUser = api.DeleteUser as unknown as Mock;
 const getUser = api.GetUser as unknown as Mock;
 const setUser = api.SetUser as unknown as Mock;
-const extractPkcs12 = extractPkcs12KeyPair as unknown as Mock;
+const extractPkcs12 = vi.mocked(importPkcs12Certificate);
+const generate = vi.mocked(generateClientCertificate);
+const download = vi.mocked(downloadBlob);
+const testPassword = "archive-password-local-only";
+const testPrivateKey = "test-private-key-local-only";
+const testIdentity = () => ({
+  certificateDer: SELF_SIGNED_CERT_DER(),
+  certificatePem: SELF_SIGNED_CERT_PEM(),
+  expiresAt: new Date("2036-07-01T00:00:00Z"),
+  fingerprintSha256: "AB:CD:EF",
+  exportPkcs12: vi.fn().mockResolvedValue(new Uint8Array([9, 8, 7, 6])),
+  exportUnencryptedPrivateKeyPem: vi.fn().mockResolvedValue(testPrivateKey),
+});
+const secureBrowser = () => {
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("crypto", webcrypto);
+};
+const expectOnlyPublicCertificate = (payload: Record<string, unknown>) => {
+  expect(payload.UserX_bin).toEqual(SELF_SIGNED_CERT_DER());
+  const binaryFields = Object.keys(payload).filter((key) => key.endsWith("_bin"));
+  expect(binaryFields.filter((key) => key !== "Serial_bin")).toEqual(["UserX_bin"]);
+  expect(Array.from((payload.Serial_bin as Uint8Array | undefined) ?? [])).toEqual([]);
+  expect(payload.Auth_Password_str ?? "").toBe("");
+  const serialized = JSON.stringify(payload);
+  expect(serialized).not.toContain(testPassword);
+  expect(serialized).not.toContain(testPrivateKey);
+};
 
 const markedPemFile = () =>
   new File([SELF_SIGNED_CERT_PEM(), "Test note outside the certificate\n"], "user.pem", {
@@ -54,6 +87,7 @@ describe("Users", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it('lists users with auth label and a "Never" expiration', async () => {
     enumUser.mockResolvedValue({ UserList: [alice] });
@@ -435,6 +469,140 @@ describe("Users", () => {
     expect(sent.UserX_bin).toEqual(SELF_SIGNED_CERT_DER());
   });
 
+  it.each(["Create", "Save"])(
+    "blocks %s during replacement and rejects trailing DER data",
+    async (action) => {
+      enumUser.mockResolvedValue({ UserList: [alice] });
+      getUser.mockResolvedValue(alice);
+      const rpc = action === "Create" ? createUser : setUser;
+      rpc.mockResolvedValue({});
+      const user = userEvent.setup();
+      render(<Users hub="DEFAULT" />);
+      await screen.findByText("alice");
+      if (action === "Create") {
+        await user.click(screen.getByRole("button", { name: "New user" }));
+        await user.type(screen.getByLabelText("User name"), "bob");
+      } else {
+        await user.click(screen.getByRole("button", { name: /kebab toggle/i }));
+        await user.click(await screen.findByText("Edit"));
+      }
+      await user.selectOptions(await screen.findByLabelText("Authentication method"), "2");
+      const submit = screen.getByRole("button", { name: action });
+      const input = screen
+        .getByRole("dialog")
+        .querySelector('input[type="file"]') as HTMLInputElement;
+      await user.upload(input, markedPemFile());
+      await waitFor(() => expect(submit).toBeEnabled());
+
+      const read = FileReader.prototype.readAsArrayBuffer;
+      let finish!: () => void;
+      const spy = vi
+        .spyOn(FileReader.prototype, "readAsArrayBuffer")
+        .mockImplementationOnce(function (this: FileReader, blob) {
+          finish = () => read.call(this, blob);
+        });
+      try {
+        await user.upload(
+          input,
+          new File([SELF_SIGNED_CERT_DER(), "trailing marker"], "replacement.cer"),
+        );
+        expect(submit).toBeDisabled();
+        await user.click(submit);
+        expect(rpc).not.toHaveBeenCalled();
+        finish();
+        expect(await screen.findByText(/not a valid certificate/)).toBeVisible();
+        expect(submit).toBeDisabled();
+        expect(rpc).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      await user.upload(input, markedPemFile());
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      expectOnlyPublicCertificate(rpc.mock.calls[0][0]);
+    },
+  );
+
+  it.each(["Create", "Save", "Cancel"])(
+    "aborts a pending certificate read on %s and ignores late events in the next editor",
+    async (action) => {
+      const bob = { ...alice, Name_str: "bob" };
+      enumUser.mockResolvedValue({ UserList: [alice, bob] });
+      getUser.mockImplementation(({ Name_str }) =>
+        Promise.resolve(Name_str === "alice" ? alice : bob),
+      );
+      createUser.mockResolvedValue({});
+      setUser.mockResolvedValue({});
+      const user = userEvent.setup();
+      render(<Users hub="DEFAULT" />);
+      const open = async (name: string) => {
+        if (action === "Save") {
+          const row = (await screen.findByText(name)).closest("tr")!;
+          await user.click(within(row).getByRole("button", { name: /kebab toggle/i }));
+          await user.click(await screen.findByText("Edit"));
+        } else {
+          await user.click(await screen.findByRole("button", { name: "New user" }));
+          await user.type(screen.getByLabelText("User name"), name);
+        }
+        await user.selectOptions(await screen.findByLabelText("Authentication method"), "2");
+      };
+      await open("alice");
+      const read = vi.spyOn(FileReader.prototype, "readAsArrayBuffer").mockImplementation(() => {});
+      try {
+        await user.upload(
+          screen.getByRole("dialog").querySelector("input[type=file]")!,
+          markedPemFile(),
+        );
+        const reader = read.mock.contexts[read.mock.contexts.length - 1] as FileReader;
+        const abort = vi.spyOn(reader, "abort");
+        if (action !== "Cancel") {
+          await user.selectOptions(screen.getByLabelText("Authentication method"), "0");
+        }
+        await user.click(screen.getByRole("button", { name: action }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        expect(abort).toHaveBeenCalledOnce();
+        await open("bob");
+        Object.defineProperty(reader, "result", { value: SELF_SIGNED_CERT_DER().buffer });
+        act(() => {
+          reader.dispatchEvent(new ProgressEvent("load"));
+          reader.dispatchEvent(new ProgressEvent("error"));
+        });
+        expect(
+          screen.queryByRole("button", { name: "View registered certificate" }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByText("The certificate file could not be read."),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: action === "Save" ? "Save" : "Create" }),
+        ).toBeDisabled();
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
+
+  it("restores generator focus once, not when returning from a later policy edit", async () => {
+    secureBrowser();
+    enumUser.mockResolvedValue({ UserList: [] });
+    const user = userEvent.setup();
+    render(<Users hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: "New user" }));
+    await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+    await user.click(screen.getByRole("button", { name: "Generate certificate" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Generate certificate" })).toHaveFocus(),
+    );
+    await user.selectOptions(screen.getByLabelText("Authentication method"), "1");
+    await user.click(screen.getByRole("button", { name: "Add security policy" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const editor = await screen.findByLabelText("Authentication method");
+    await waitFor(() =>
+      expect(editor.closest('[role="dialog"]')?.contains(document.activeElement)).toBe(true),
+    );
+  });
+
   it("extracts a user certificate from a password-protected PKCS #12 archive", async () => {
     enumUser.mockResolvedValue({ UserList: [alice] });
     getUser.mockResolvedValue({
@@ -444,10 +612,7 @@ describe("Users", () => {
       UserX_bin: new Uint8Array(),
     });
     setUser.mockResolvedValue({});
-    extractPkcs12.mockResolvedValue({
-      certificate: SELF_SIGNED_CERT_DER(),
-      privateKey: new Uint8Array([1, 2, 3, 4]),
-    });
+    extractPkcs12.mockResolvedValue(SELF_SIGNED_CERT_DER());
     const user = userEvent.setup();
 
     render(<Users hub="DEFAULT" />);
@@ -480,10 +645,248 @@ describe("Users", () => {
     await within(dialog).findByText("User certificate is ready.");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
-    expect(extractPkcs12).toHaveBeenCalledWith(expect.any(Uint8Array), "archive-password");
-    const sent = setUser.mock.calls[0][0];
-    expect(Array.from(sent.UserX_bin)).toEqual(Array.from(SELF_SIGNED_CERT_DER()));
-    expect(sent).not.toHaveProperty("ClientK_bin");
+    expect(extractPkcs12).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      "archive-password",
+      expect.any(AbortSignal),
+    );
+    expectOnlyPublicCertificate(setUser.mock.calls[0][0]);
+  });
+
+  it.each(["replacement", "close"])(
+    "aborts the archive worker on %s and ignores its late reply",
+    async (action) => {
+      enumUser.mockResolvedValue({ UserList: [alice] });
+      let finish!: (bytes: Uint8Array) => void;
+      extractPkcs12.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const user = userEvent.setup();
+      render(<Users hub="DEFAULT" />);
+      await user.click(await screen.findByRole("button", { name: "New user" }));
+      await user.type(screen.getByLabelText("User name"), "bob");
+      await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+      const input = screen
+        .getByRole("dialog")
+        .querySelector('input[type="file"]') as HTMLInputElement;
+      await user.upload(input, new File(["first"], "first.p12"));
+      const open = screen.getByRole("button", { name: "Open archive" });
+      await waitFor(() => expect(open).toBeEnabled());
+      await user.click(open);
+      const signal = extractPkcs12.mock.calls[0][2];
+      expect(signal.aborted).toBe(false);
+      if (action === "close") {
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        await user.click(await screen.findByRole("button", { name: "New user" }));
+        await user.type(screen.getByLabelText("User name"), "carol");
+        await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+      } else {
+        await user.upload(input, new File(["second"], "second.p12"));
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(SELF_SIGNED_CERT_DER()));
+      expect(screen.getByLabelText("User certificate or PKCS #12 file name")).toHaveValue(
+        action === "close" ? "" : "second.p12",
+      );
+      expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+      expect(createUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it("downloads a generated PKCS #12 identity locally and sends only the certificate on Create", async () => {
+    secureBrowser();
+    const identity = testIdentity();
+    generate.mockResolvedValue(identity);
+    enumUser.mockResolvedValue({ UserList: [alice] });
+    createUser.mockResolvedValue({});
+    const user = userEvent.setup();
+    render(<Users hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: /new user/i }));
+    await user.type(screen.getByLabelText("User name"), "new-cert-user");
+    await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+    await user.click(screen.getByRole("button", { name: "Generate certificate" }));
+    expect(screen.getByLabelText(/^Common name/)).toHaveValue("new-cert-user");
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByText("AB:CD:EF")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
+    await user.type(screen.getByLabelText(/^New archive password/), testPassword);
+    await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
+    const downloadArchive = await screen.findByRole("button", { name: "Download PKCS #12" });
+    expect(identity.exportPkcs12).toHaveBeenCalledWith(testPassword, expect.any(AbortSignal));
+    expect(download).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText(/^New archive password/)).not.toBeInTheDocument();
+    await user.click(downloadArchive);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "application/x-pkcs12" }),
+      "new-cert-user.p12",
+    );
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "I saved the PKCS #12 archive." }));
+    await user.click(screen.getByRole("button", { name: "Use certificate" }));
+    expect(await screen.findByLabelText("User certificate or PKCS #12 file name")).toHaveValue(
+      "new-cert-user-certificate.pem",
+    );
+    expect(createUser).not.toHaveBeenCalled();
+    expect(setUser).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(createUser).toHaveBeenCalledOnce();
+    expectOnlyPublicCertificate(createUser.mock.calls[0][0]);
+  });
+
+  it("downloads separate PEM files and sends only the certificate on Save", async () => {
+    secureBrowser();
+    const identity = testIdentity();
+    generate.mockResolvedValue(identity);
+    enumUser.mockResolvedValue({ UserList: [alice] });
+    getUser.mockResolvedValue({ HubName_str: "DEFAULT", Name_str: "alice", AuthType_u32: 2 });
+    setUser.mockResolvedValue({});
+    const user = userEvent.setup();
+    render(<Users hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: /kebab toggle/i }));
+    await user.click(await screen.findByText("Edit"));
+    await user.click(await screen.findByRole("button", { name: "Generate certificate" }));
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await user.click(await screen.findByRole("button", { name: "PEM" }));
+    expect(screen.getByText(/not encrypted/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Download certificate" }));
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
+    expect(identity.exportUnencryptedPrivateKeyPem).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Prepare private key" }));
+    const downloadKey = await screen.findByRole("button", { name: "Download private key" });
+    expect(downloadKey).toHaveAccessibleDescription("The PEM private key is not encrypted.");
+    await user.click(downloadKey);
+    expect(download.mock.calls.map((call) => call[1])).toEqual([
+      "alice-certificate.pem",
+      "alice-private-key.pem",
+    ]);
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
+    const confirmed = screen.getByRole("checkbox", { name: "I saved both PEM files." });
+    await user.click(confirmed);
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeEnabled();
+    await user.click(confirmed);
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
+    await user.click(confirmed);
+    await user.click(screen.getByRole("button", { name: "Use certificate" }));
+    expect(setUser).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    expect(setUser).toHaveBeenCalledOnce();
+    expectOnlyPublicCertificate(setUser.mock.calls[0][0]);
+  });
+
+  it.each(["succeeds", "fails"])(
+    "saves Bob's generated certificate only to Bob after Alice's superseded GetUser %s",
+    async (outcome) => {
+      secureBrowser();
+      const aliceRecord = { ...alice, AuthType_u32: 2 };
+      const bob = { ...aliceRecord, Name_str: "bob", Realname_utf: "Bob B" };
+      enumUser.mockResolvedValue({ UserList: [aliceRecord, bob] });
+      let settleAlice!: () => void;
+      const pendingAlice = new Promise<typeof aliceRecord>((resolve, reject) => {
+        settleAlice = () => {
+          if (outcome === "succeeds") resolve(aliceRecord);
+          else reject(new Error("stale Alice lookup"));
+        };
+      });
+      getUser.mockReturnValueOnce(pendingAlice).mockResolvedValueOnce(bob);
+      generate.mockResolvedValueOnce(testIdentity());
+      setUser.mockResolvedValue({});
+      const user = userEvent.setup();
+      render(<Users hub="DEFAULT" />);
+      for (const name of ["alice", "bob"]) {
+        const row = (await screen.findByText(name)).closest("tr")!;
+        await user.click(within(row).getByRole("button", { name: /kebab toggle/i }));
+        await user.click(await screen.findByText("Edit"));
+      }
+      expect(getUser.mock.calls.map(([request]) => request.Name_str)).toEqual(["alice", "bob"]);
+      await user.click(await screen.findByRole("button", { name: "Generate certificate" }));
+      await user.click(screen.getByRole("button", { name: "Generate" }));
+      expect(generate).toHaveBeenCalledWith("bob");
+      await user.type(await screen.findByLabelText(/^New archive password/), testPassword);
+      await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
+      await user.click(await screen.findByRole("button", { name: "Download PKCS #12" }));
+      await user.click(screen.getByRole("checkbox", { name: "I saved the PKCS #12 archive." }));
+      await act(async () => settleAlice());
+      await user.click(screen.getByRole("button", { name: "Use certificate" }));
+      expect(screen.queryByText(/stale Alice lookup/)).not.toBeInTheDocument();
+      expect(setUser).not.toHaveBeenCalled();
+      await user.click(await screen.findByRole("button", { name: "Save" }));
+      expect(setUser).toHaveBeenCalledOnce();
+      const sent = setUser.mock.calls[0][0];
+      expect(sent).toMatchObject({ HubName_str: "DEFAULT", Name_str: "bob", AuthType_u32: 2 });
+      expectOnlyPublicCertificate(sent);
+      expect(createUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["New user", "Delete"])("does not open a late edit over %s", async (action) => {
+    enumUser.mockResolvedValue({ UserList: [alice] });
+    let finish!: (record: typeof alice) => void;
+    getUser.mockReturnValueOnce(
+      new Promise<typeof alice>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Users hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: /kebab toggle/i }));
+    await user.click(await screen.findByText("Edit"));
+    if (action === "Delete") {
+      await user.click(screen.getByRole("button", { name: /kebab toggle/i }));
+      await user.click(await screen.findByText("Delete"));
+    } else {
+      await user.click(screen.getByRole("button", { name: "New user" }));
+    }
+    const dialog = screen.getByRole("dialog");
+    await act(async () => finish(alice));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(screen.queryByRole("heading", { name: "Edit alice" })).not.toBeInTheDocument();
+  });
+
+  it("aborts export on confirmed dismissal and ignores a late result", async () => {
+    secureBrowser();
+    const identity = testIdentity();
+    let finish!: (bytes: Uint8Array) => void;
+    identity.exportPkcs12.mockReturnValue(
+      new Promise<Uint8Array>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    generate.mockResolvedValue(identity);
+    enumUser.mockResolvedValue({ UserList: [alice] });
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      const user = userEvent.setup();
+      render(
+        <PendingDraftsProvider>
+          <Users hub="DEFAULT" />
+        </PendingDraftsProvider>,
+      );
+      await user.click(await screen.findByRole("button", { name: /new user/i }));
+      await user.type(screen.getByLabelText("User name"), "example");
+      await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+      await user.click(screen.getByRole("button", { name: "Generate certificate" }));
+      await user.click(screen.getByRole("button", { name: "Generate" }));
+      await user.type(await screen.findByLabelText(/^New archive password/), testPassword);
+      await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
+      const signal = identity.exportPkcs12.mock.calls[0][1] as AbortSignal;
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(signal.aborted).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(new Uint8Array([9])));
+      expect(download).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+      expect(createUser).not.toHaveBeenCalled();
+      expect(setUser).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it("edits the security policy and sends it with the user on save", async () => {

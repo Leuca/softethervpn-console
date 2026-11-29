@@ -1,7 +1,8 @@
 // @peculiar/x509 depends on tsyringe, which needs the reflect-metadata polyfill
-// loaded before it. Import it here, the single module that pulls in x509.
+// loaded before it.
 import "reflect-metadata";
 import { X509Certificate } from "@peculiar/x509";
+import { fromBER } from "asn1js";
 
 // Distinguished-name fields shown in the certificate viewer.
 export interface CertificateName {
@@ -52,29 +53,34 @@ const name = (cert: X509Certificate, which: "subjectName" | "issuerName"): Certi
 };
 
 // The API returns some certs as raw DER (cluster server cert) and some as the
-// UTF-8 bytes of a PEM block (user certs). Detect PEM so one entry point covers
-// both: X509Certificate parses a PEM string but treats a Uint8Array as DER.
-// The block is located anywhere in the bytes, not just at byte 0, because PEM
-// files commonly carry leading text (openssl -text output, comments).
+// UTF-8 bytes of a PEM block (user certs). PEM files can include leading text
+// (openssl -text output, comments).
 const PEM_HEADER = "-----BEGIN CERTIFICATE-----";
 const PEM_FOOTER = "-----END CERTIFICATE-----";
 
 const asCertificate = (bytes: Uint8Array): X509Certificate => {
-  const text = new TextDecoder().decode(bytes);
-  const start = text.indexOf(PEM_HEADER);
-  if (start !== -1) {
+  try {
+    return new X509Certificate(new Uint8Array(bytes));
+  } catch (error) {
+    const text = new TextDecoder().decode(bytes);
+    const start = text.indexOf(PEM_HEADER);
     const end = text.indexOf(PEM_FOOTER, start);
-    if (end !== -1) {
+    if (start !== -1 && end !== -1) {
       return new X509Certificate(text.slice(start, end + PEM_FOOTER.length));
     }
+    throw error;
   }
-  return new X509Certificate(new Uint8Array(bytes));
 };
 
 // Normalize a PEM or DER certificate to raw DER bytes. Several SoftEther RPC
 // paths call BufToX(..., false), so sending PEM text bytes is silently ignored.
-export const certificateBytesToDer = (bytes: Uint8Array): Uint8Array =>
-  new Uint8Array(asCertificate(bytes).rawData);
+export const certificateBytesToDer = (bytes: Uint8Array): Uint8Array => {
+  const der = asCertificate(bytes).rawData;
+  // X509Certificate.rawData retains the whole input, even bytes after the certificate.
+  if (fromBER(der).offset !== der.byteLength)
+    throw new Error("Unexpected trailing certificate data.");
+  return new Uint8Array(der);
+};
 
 /**
  * Parse an X.509 certificate (the raw `*_bin` field returned by the JSON-RPC

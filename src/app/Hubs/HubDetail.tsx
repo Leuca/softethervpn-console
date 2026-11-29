@@ -185,7 +185,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
               eventKey="users"
               title={<TabTitleText>Users</TabTitleText>}
             >
-              <Users hub={name} />
+              <Users key={name} hub={name} />
             </Tab>
           )}
           {!isBridgeMode && (

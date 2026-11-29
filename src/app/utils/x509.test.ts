@@ -56,4 +56,11 @@ describe("parseCertificate", () => {
   it("throws on invalid certificate bytes", () => {
     expect(() => parseCertificate(new Uint8Array([1, 2, 3, 4]))).toThrow();
   });
+
+  it("rejects extra bytes inside DER and inside a PEM certificate block", () => {
+    const bytes = Buffer.concat([SELF_SIGNED_CERT_DER(), Buffer.from("trailing marker")]);
+    expect(() => certificateBytesToDer(bytes)).toThrow();
+    const pem = `-----BEGIN CERTIFICATE-----\n${bytes.toString("base64")}\n-----END CERTIFICATE-----`;
+    expect(() => certificateBytesToDer(new TextEncoder().encode(pem))).toThrow();
+  });
 });

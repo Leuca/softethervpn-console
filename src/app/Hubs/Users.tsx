@@ -35,11 +35,13 @@ import { api } from "@app/utils/vpnrpc_settings";
 import { CertificateModal } from "@app/CertificateViewer/CertificateViewer";
 import { FormErrorAlert } from "@app/components/FormErrorAlert";
 import { SecurityPolicyModal } from "@app/Hubs/SecurityPolicyModal";
+import { UserCertificateGenerator } from "@app/Hubs/UserCertificateGenerator";
 import { binToBytes } from "@app/utils/blob_utils";
 import { recordChanged } from "@app/utils/dirty";
 import { formatOptionalDate, userAuthTypeLabel } from "@app/utils/format";
-import { extractPkcs12KeyPair, isPkcs12File } from "@app/utils/pkcs12";
-import { certificateBytesToDer, parseCertificate } from "@app/utils/x509";
+import { isPkcs12File } from "@app/utils/pkcs12";
+import { importPkcs12Certificate } from "@app/utils/clientCertificate";
+import { certificateBytesToDer } from "@app/utils/x509";
 
 const ALL_AUTH_TYPES = [
   { value: VPN.VpnRpcUserAuthType.Anonymous, label: "Anonymous" },
@@ -139,8 +141,7 @@ interface UserSettingsModalProps {
   onSubmit: () => void;
   onField: (key: string, value: unknown) => void;
   onPassword: (value: string) => void;
-  onCertSelected: (_event: unknown, file: File) => void;
-  onClearCert: () => void;
+  onCertificate: (bytes: Uint8Array, filename: string, error?: string) => void;
   onViewCert: () => void;
   onRootCommonNameEnabled: (enabled: boolean) => void;
   onRootSerialEnabled: (enabled: boolean) => void;
@@ -165,8 +166,7 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
   onSubmit,
   onField,
   onPassword,
-  onCertSelected,
-  onClearCert,
+  onCertificate,
   onViewCert,
   onRootCommonNameEnabled,
   onRootSerialEnabled,
@@ -190,6 +190,29 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
   const [pkcs12Password, setPkcs12Password] = React.useState("");
   const [pkcs12Error, setPkcs12Error] = React.useState<string | null>(null);
   const [openingPkcs12, setOpeningPkcs12] = React.useState(false);
+  const fileReader = React.useRef<FileReader>();
+  const archiveImport = React.useRef<AbortController>();
+  const cancelReads = React.useCallback(() => {
+    const reader = fileReader.current;
+    fileReader.current = undefined;
+    reader?.abort();
+    archiveImport.current?.abort();
+    archiveImport.current = undefined;
+  }, []);
+  React.useLayoutEffect(() => cancelReads, [cancelReads]);
+  const [generatorOpen, setGeneratorOpen] = React.useState(false);
+  const resumeOnGenerator = React.useRef(false);
+  const canGenerate = globalThis.isSecureContext && !!globalThis.crypto?.subtle;
+  const closeGenerator = () => {
+    resumeOnGenerator.current = true;
+    setGeneratorOpen(false);
+  };
+  const focusAfterGenerator = React.useCallback((button: HTMLButtonElement | null) => {
+    if (button && resumeOnGenerator.current) {
+      resumeOnGenerator.current = false;
+      button.focus();
+    }
+  }, []);
 
   // The same editor stays mounted while its policy or certificate subdialog is shown.
   const dismiss = useEditorDismiss(
@@ -207,34 +230,93 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
     onClose,
   );
 
-  const readPkcs12 = (file: File) => {
+  const resetArchive = () => {
+    cancelReads();
+    setOpeningPkcs12(false);
+    setPkcs12Filename("");
+    setPkcs12Bytes(null);
+    setPkcs12Password("");
+    setPkcs12Error(null);
+  };
+  const readCertificateFile = (_event: unknown, file: File) => {
+    resetArchive();
+    const archive = isPkcs12File(file);
+    setCertificateIsPkcs12(archive);
+    if (archive) setPkcs12Filename(file.name);
+    onCertificate(new Uint8Array(), archive ? "" : file.name);
     const reader = new FileReader();
-    reader.onload = () => setPkcs12Bytes(new Uint8Array(reader.result as ArrayBuffer));
+    fileReader.current = reader;
+    reader.onload = () => {
+      if (fileReader.current !== reader) return;
+      const bytes = new Uint8Array(reader.result as ArrayBuffer);
+      if (archive) {
+        setPkcs12Bytes(bytes);
+      } else {
+        try {
+          onCertificate(certificateBytesToDer(bytes), file.name);
+        } catch {
+          onCertificate(
+            new Uint8Array(),
+            file.name,
+            "The file is not a valid certificate (PEM or DER).",
+          );
+        }
+      }
+    };
     reader.onerror = () => {
-      setPkcs12Bytes(null);
-      setPkcs12Error("The PKCS #12 archive could not be read.");
+      if (fileReader.current !== reader) return;
+      if (archive) setPkcs12Error("The PKCS #12 archive could not be read.");
+      else onCertificate(new Uint8Array(), file.name, "The certificate file could not be read.");
+    };
+    reader.onloadend = () => {
+      if (fileReader.current === reader) fileReader.current = undefined;
     };
     reader.readAsArrayBuffer(file);
   };
 
   const openPkcs12 = async () => {
-    if (!pkcs12Bytes) {
+    if (archiveImport.current || !pkcs12Bytes) {
       return;
     }
+    const controller = new AbortController();
+    archiveImport.current = controller;
     setOpeningPkcs12(true);
     setPkcs12Error(null);
     try {
-      const pair = await extractPkcs12KeyPair(pkcs12Bytes, pkcs12Password);
-      parseCertificate(pair.certificate);
-      onField("UserX_bin", pair.certificate);
+      const certificate = await importPkcs12Certificate(
+        pkcs12Bytes,
+        pkcs12Password,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      onField("UserX_bin", certificateBytesToDer(certificate));
       setPkcs12Password("");
     } catch (archiveError) {
+      if (controller.signal.aborted) return;
       onField("UserX_bin", new Uint8Array());
       setPkcs12Error(archiveError instanceof Error ? archiveError.message : String(archiveError));
     } finally {
-      setOpeningPkcs12(false);
+      if (!controller.signal.aborted) {
+        archiveImport.current = undefined;
+        setOpeningPkcs12(false);
+      }
     }
   };
+
+  if (isOpen && generatorOpen) {
+    return (
+      <UserCertificateGenerator
+        userName={String(user.Name_str ?? "")}
+        onClose={closeGenerator}
+        onUse={(bytes, filename) => {
+          setCertificateIsPkcs12(false);
+          resetArchive();
+          onCertificate(bytes, filename);
+          closeGenerator();
+        }}
+      />
+    );
+  }
 
   return (
     <Modal variant={ModalVariant.medium} isOpen={isOpen} onClose={() => !isSubmitting && dismiss()}>
@@ -318,33 +400,15 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
                 </HelperText>
                 <FileUpload
                   id={`${idPrefix}-usercert`}
-                  type="dataURL"
                   filename={certificateIsPkcs12 ? pkcs12Filename : certFilename}
                   filenamePlaceholder="Drag and drop or upload a certificate, .p12, or .pfx file"
                   browseButtonText="Upload"
                   hideDefaultPreview
-                  onFileInputChange={(event, file) => {
-                    const archive = isPkcs12File(file);
-                    setCertificateIsPkcs12(archive);
-                    setPkcs12Filename("");
-                    setPkcs12Bytes(null);
-                    setPkcs12Password("");
-                    setPkcs12Error(null);
-                    if (archive) {
-                      onClearCert();
-                      setPkcs12Filename(file.name);
-                      readPkcs12(file);
-                    } else {
-                      onCertSelected(event, file);
-                    }
-                  }}
+                  onFileInputChange={readCertificateFile}
                   onClearClick={() => {
                     setCertificateIsPkcs12(false);
-                    setPkcs12Filename("");
-                    setPkcs12Bytes(null);
-                    setPkcs12Password("");
-                    setPkcs12Error(null);
-                    onClearCert();
+                    resetArchive();
+                    onCertificate(new Uint8Array(), "");
                   }}
                   dropzoneProps={{
                     accept: {
@@ -359,6 +423,34 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
                     <HelperTextItem variant="error">{certError}</HelperTextItem>
                   </HelperText>
                 )}
+                <Flex
+                  gap={{ default: "gapSm" }}
+                  alignItems={{ default: "alignItemsCenter" }}
+                  style={{ marginBlockStart: "var(--pf-t--global--spacer--sm)" }}
+                >
+                  {canGenerate ? (
+                    <Button
+                      variant="secondary"
+                      icon={<PlusCircleIcon />}
+                      ref={focusAfterGenerator}
+                      isDisabled={openingPkcs12 || isSubmitting}
+                      onClick={() => setGeneratorOpen(true)}
+                    >
+                      Generate certificate
+                    </Button>
+                  ) : (
+                    <HelperText>
+                      <HelperTextItem>
+                        Certificate generation requires a secure browser context.
+                      </HelperTextItem>
+                    </HelperText>
+                  )}
+                  {certBytes && !certError && !pkcs12Error && (
+                    <Button variant="link" isInline onClick={onViewCert}>
+                      View registered certificate
+                    </Button>
+                  )}
+                </Flex>
               </FormGroup>
               {certificateIsPkcs12 && (
                 <>
@@ -370,9 +462,10 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
                       type="password"
                       id={`${idPrefix}-usercert-pkcs12-password`}
                       value={pkcs12Password}
+                      isDisabled={openingPkcs12}
                       onChange={(_event, value) => {
                         setPkcs12Password(value);
-                        onClearCert();
+                        onCertificate(new Uint8Array(), "");
                       }}
                       autoComplete="off"
                       aria-label="PKCS #12 archive password"
@@ -403,16 +496,6 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
                     </HelperText>
                   )}
                 </>
-              )}
-              {certBytes && !certError && !pkcs12Error && (
-                <Button
-                  variant="link"
-                  isInline
-                  style={{ marginBlockStart: "var(--pf-t--global--spacer--sm)" }}
-                  onClick={onViewCert}
-                >
-                  View registered certificate
-                </Button>
               )}
             </>
           )}
@@ -559,6 +642,7 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   const [createRootSerial, setCreateRootSerial] = React.useState("");
 
   const [pendingDelete, setPendingDelete] = React.useState<string | null>(null);
+  const editRequestId = React.useRef(0);
 
   // Working copy of the user being edited (the full GetUser response) plus an
   // optional new password (blank = keep the current one).
@@ -586,6 +670,7 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   }, [load]);
 
   const openCreate = () => {
+    ++editRequestId.current;
     setError(null);
     setCreate(emptyUserDraft());
     setCreatePassword("");
@@ -651,6 +736,7 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   };
 
   const openEdit = (userName: string) => {
+    const requestId = ++editRequestId.current;
     setError(null);
     setNewPassword("");
     setEditCertFilename("");
@@ -661,6 +747,7 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
     api
       .GetUser(new VPN.VpnRpcSetUser({ HubName_str: hub, Name_str: userName }))
       .then((response) => {
+        if (requestId !== editRequestId.current) return;
         const record = response as unknown as Record<string, unknown>;
         setEdit(record);
         setEditOriginal(record);
@@ -668,7 +755,9 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
         setEditRootSerialEnabled(binToBytes(record.Serial_bin) !== null);
         setEditRootSerial(hexFromBytes(record.Serial_bin));
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        if (requestId === editRequestId.current) setError(String(e));
+      });
   };
 
   const setCreateField = (key: string, value: unknown) =>
@@ -750,50 +839,6 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
     }
   };
 
-  const readUserCertificate = (
-    file: File,
-    setFilename: (value: string) => void,
-    setFieldError: (value: string | null) => void,
-    setBytes: (value: Uint8Array) => void,
-  ) => {
-    setFieldError(null);
-    setFilename(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const bytes = new Uint8Array(reader.result as ArrayBuffer);
-        setBytes(certificateBytesToDer(bytes));
-      } catch {
-        setFieldError("The file is not a valid certificate (PEM or DER).");
-        setBytes(new Uint8Array());
-      }
-    };
-    reader.onerror = () => setFieldError("The certificate file could not be read.");
-    reader.readAsArrayBuffer(file);
-  };
-
-  const onCreateCertSelected = (_event: unknown, file: File) =>
-    readUserCertificate(file, setCreateCertFilename, setCreateCertError, (bytes) =>
-      setCreateField("UserX_bin", bytes),
-    );
-
-  const onEditCertSelected = (_event: unknown, file: File) =>
-    readUserCertificate(file, setEditCertFilename, setEditCertError, (bytes) =>
-      setEditField("UserX_bin", bytes),
-    );
-
-  const clearCreateCert = () => {
-    setCreateCertFilename("");
-    setCreateCertError(null);
-    setCreateField("UserX_bin", new Uint8Array());
-  };
-
-  const clearEditCert = () => {
-    setEditCertFilename("");
-    setEditCertError(null);
-    setEditField("UserX_bin", new Uint8Array());
-  };
-
   const saveEdit = () => {
     if (!edit) {
       return;
@@ -839,6 +884,11 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
         setError(String(e));
         setSubmitting(false);
       });
+  };
+
+  const openDelete = (userName: string) => {
+    ++editRequestId.current;
+    setPendingDelete(userName);
   };
 
   const confirmDelete = () => {
@@ -952,7 +1002,7 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                     items={[
                       { title: "Edit", onClick: () => openEdit(user.Name_str) },
                       { isSeparator: true },
-                      { title: "Delete", onClick: () => setPendingDelete(user.Name_str) },
+                      { title: "Delete", onClick: () => openDelete(user.Name_str) },
                     ]}
                   />
                 </Td>
@@ -982,8 +1032,11 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
             key === "AuthType_u32" ? setCreateAuthType(value) : setCreateField(key, value)
           }
           onPassword={setCreatePassword}
-          onCertSelected={onCreateCertSelected}
-          onClearCert={clearCreateCert}
+          onCertificate={(bytes, filename, error) => {
+            setCreateCertFilename(filename);
+            setCreateCertError(error ?? null);
+            setCreateField("UserX_bin", bytes);
+          }}
           onViewCert={() => setCertOpen("create")}
           onRootCommonNameEnabled={toggleCreateRootCommonName}
           onRootSerialEnabled={toggleCreateRootSerial}
@@ -1012,8 +1065,11 @@ const Users: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
             key === "AuthType_u32" ? setEditAuthType(value) : setEditField(key, value)
           }
           onPassword={setNewPassword}
-          onCertSelected={onEditCertSelected}
-          onClearCert={clearEditCert}
+          onCertificate={(bytes, filename, error) => {
+            setEditCertFilename(filename);
+            setEditCertError(error ?? null);
+            setEditField("UserX_bin", bytes);
+          }}
           onViewCert={() => setCertOpen("edit")}
           onRootCommonNameEnabled={toggleEditRootCommonName}
           onRootSerialEnabled={toggleEditRootSerial}

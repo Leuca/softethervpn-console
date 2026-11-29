@@ -1,3 +1,5 @@
+import type { asn1 as ForgeAsn1 } from "node-forge";
+
 const bytesToBinary = (bytes: Uint8Array): string => {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {
@@ -41,10 +43,14 @@ export const isPkcs12File = (file: File): boolean => {
   );
 };
 
-export const extractPkcs12KeyPair = async (
-  bytes: Uint8Array,
-  password: string,
-): Promise<Pkcs12KeyPair> => {
+export class Pkcs12ImportError extends Error {
+  constructor(message: string) {
+    super(message);
+    Object.setPrototypeOf(this, Pkcs12ImportError.prototype);
+  }
+}
+
+const readIdentity = async (bytes: Uint8Array, password: string) => {
   const forge = (await import("node-forge")).default;
   let pfx: ReturnType<typeof forge.pkcs12.pkcs12FromAsn1>;
 
@@ -52,7 +58,9 @@ export const extractPkcs12KeyPair = async (
     const asn1 = forge.asn1.fromDer(bytesToBinary(bytes));
     pfx = forge.pkcs12.pkcs12FromAsn1(asn1, false, password);
   } catch {
-    throw new Error("Could not open the PKCS #12 archive. Check the file and password.");
+    throw new Pkcs12ImportError(
+      "Could not open the PKCS #12 archive. Check the file and password.",
+    );
   }
 
   const bags = (bagType: string) => pfx.getBags({ bagType })[bagType] ?? [];
@@ -62,7 +70,7 @@ export const extractPkcs12KeyPair = async (
   ].filter((bag) => bag.key !== undefined);
 
   if (keyBags.length !== 1) {
-    throw new Error("The PKCS #12 archive must contain exactly one private key.");
+    throw new Pkcs12ImportError("The PKCS #12 archive must contain exactly one private key.");
   }
 
   const keyBag = keyBags[0];
@@ -75,13 +83,99 @@ export const extractPkcs12KeyPair = async (
       : undefined;
 
   if (!certBag?.cert) {
-    throw new Error(
+    throw new Pkcs12ImportError(
       "The PKCS #12 archive does not contain a certificate matching its private key.",
     );
   }
 
+  return { forge, cert: certBag.cert, key: keyBag.key! };
+};
+
+export const extractPkcs12CertificateDer = async (bytes: Uint8Array, password: string) => {
+  const { forge, cert } = await readIdentity(bytes, password);
+  return binaryToBytes(forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes());
+};
+
+export const extractPkcs12KeyPair = async (
+  bytes: Uint8Array,
+  password: string,
+): Promise<Pkcs12KeyPair> => {
+  const { forge, cert, key } = await readIdentity(bytes, password);
   return {
-    certificate: pemToBytes(forge.pki.certificateToPem(certBag.cert)),
-    privateKey: binaryToBytes(forge.asn1.toDer(forge.pki.privateKeyToAsn1(keyBag.key!)).getBytes()),
+    certificate: pemToBytes(forge.pki.certificateToPem(cert)),
+    privateKey: binaryToBytes(forge.asn1.toDer(forge.pki.privateKeyToAsn1(key)).getBytes()),
   };
 };
+
+const EXPORT_ITERATIONS = 100_000;
+const EXPORT_SALT_BYTES = 16;
+
+export async function encodeProtectedPkcs12(
+  certificatePem: string,
+  privateKey: CryptoKey,
+  password: string,
+): Promise<Uint8Array> {
+  const forge = (await import("node-forge")).default;
+  const { asn1, pki, pkcs12 } = forge;
+  const pkcs8 = new Uint8Array(await globalThis.crypto.subtle.exportKey("pkcs8", privateKey));
+  let key: ReturnType<typeof pki.privateKeyFromAsn1>;
+  try {
+    key = pki.privateKeyFromAsn1(asn1.fromDer(bytesToBinary(pkcs8)));
+  } finally {
+    pkcs8.fill(0);
+  }
+
+  const encryption = {
+    algorithm: "aes256",
+    prfAlgorithm: "sha256",
+    count: EXPORT_ITERATIONS,
+    saltSize: EXPORT_SALT_BYTES,
+    useMac: false,
+  } as const;
+  const pfx = pkcs12.toPkcs12Asn1(
+    key,
+    pki.certificateFromPem(certificatePem),
+    password,
+    encryption,
+  );
+  if (!Array.isArray(pfx.value) || pfx.value.length !== 2) {
+    throw new Error("Could not encode the PKCS #12 archive.");
+  }
+  const contentInfo = pfx.value[1]?.value;
+  const content = Array.isArray(contentInfo) ? contentInfo[1]?.value : undefined;
+  const safe = Array.isArray(content) ? content[0] : undefined;
+  if (safe?.type !== asn1.Type.OCTETSTRING || typeof safe.value !== "string") {
+    throw new Error("Could not encode the PKCS #12 authenticated safe.");
+  }
+
+  // Forge's built-in writer hardcodes SHA-1 for MacData. Use its KDF and
+  // HMAC on the AuthenticatedSafe octets with SHA-256 instead (RFC 7292).
+  const salt = bytesToBinary(globalThis.crypto.getRandomValues(new Uint8Array(EXPORT_SALT_BYTES)));
+  const digest = forge.md.sha256.create();
+  const macKey = pkcs12.generateKey(
+    password,
+    forge.util.createBuffer(salt),
+    3,
+    EXPORT_ITERATIONS,
+    digest.digestLength,
+    digest,
+  );
+  const mac = forge.hmac.create();
+  mac.start("sha256", macKey);
+  mac.update(safe.value);
+  const primitive = (type: ForgeAsn1.Type, value: string) =>
+    asn1.create(asn1.Class.UNIVERSAL, type, false, value);
+  const sequence = (...items: ForgeAsn1.Asn1[]) =>
+    asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, items);
+  pfx.value.push(
+    sequence(
+      sequence(
+        sequence(primitive(asn1.Type.OID, asn1.oidToDer(pki.oids.sha256).getBytes())),
+        primitive(asn1.Type.OCTETSTRING, mac.digest().getBytes()),
+      ),
+      primitive(asn1.Type.OCTETSTRING, salt),
+      primitive(asn1.Type.INTEGER, asn1.integerToDer(EXPORT_ITERATIONS).getBytes()),
+    ),
+  );
+  return binaryToBytes(asn1.toDer(pfx).getBytes());
+}
