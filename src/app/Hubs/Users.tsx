@@ -35,7 +35,7 @@ import { api } from "@app/utils/vpnrpc_settings";
 import { CertificateModal } from "@app/CertificateViewer/CertificateViewer";
 import { FormErrorAlert } from "@app/components/FormErrorAlert";
 import { SecurityPolicyModal } from "@app/Hubs/SecurityPolicyModal";
-import { UserCertificateGenerator } from "@app/Hubs/UserCertificateGenerator";
+import { ClientCertificateGenerator } from "@app/Hubs/ClientCertificateGenerator";
 import { binToBytes } from "@app/utils/blob_utils";
 import { recordChanged } from "@app/utils/dirty";
 import { formatOptionalDate, userAuthTypeLabel } from "@app/utils/format";
@@ -305,7 +305,7 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
 
   if (isOpen && generatorOpen) {
     return (
-      <UserCertificateGenerator
+      <ClientCertificateGenerator
         userName={String(user.Name_str ?? "")}
         onClose={closeGenerator}
         onUse={(bytes, filename) => {

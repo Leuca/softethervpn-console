@@ -1,4 +1,4 @@
-import type { asn1 as ForgeAsn1 } from "node-forge";
+import type { asn1 as ForgeAsn1, pki } from "node-forge";
 
 const bytesToBinary = (bytes: Uint8Array): string => {
   const chunks: string[] = [];
@@ -31,6 +31,38 @@ const binaryToBytes = (binary: string): Uint8Array => {
 export interface Pkcs12KeyPair {
   certificate: Uint8Array;
   privateKey: Uint8Array;
+}
+
+// SoftEther's native client checks these exact RSA sizes during certificate authentication.
+const CASCADE_RSA_BITS = [1024, 1536, 2048, 3072, 4096];
+
+export async function validateCascadeKeyPair(
+  certificateDer: Uint8Array,
+  privateKeyDer: Uint8Array,
+) {
+  const forge = (await import("node-forge")).default;
+  const parse = (der: Uint8Array) => forge.asn1.fromDer(bytesToBinary(der));
+  let key: pki.rsa.PrivateKey;
+  try {
+    key = forge.pki.privateKeyFromAsn1(parse(privateKeyDer));
+  } catch {
+    throw new Error("The file is not an unencrypted RSA private key.");
+  }
+  let publicKey: pki.PublicKey;
+  try {
+    publicKey = forge.pki.certificateFromAsn1(parse(certificateDer)).publicKey;
+  } catch {
+    throw new Error("The certificate must contain an RSA public key.");
+  }
+  if (!("n" in publicKey) || !key.n.equals(publicKey.n) || !key.e.equals(publicKey.e)) {
+    throw new Error("The private key does not match the selected certificate.");
+  }
+  const bits = key.n.bitLength();
+  if (!CASCADE_RSA_BITS.includes(bits)) {
+    throw new Error(
+      `SoftEther cannot use a ${bits}-bit RSA key for cascades. Supported sizes: ${CASCADE_RSA_BITS.join(", ")} bits.`,
+    );
+  }
 }
 
 export const isPkcs12File = (file: File): boolean => {

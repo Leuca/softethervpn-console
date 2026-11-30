@@ -1,5 +1,5 @@
 // Test fixture: a password-protected PKCS #12 archive containing one
-// self-signed certificate and its RSA private key.
+// self-signed certificate and its 512-bit RSA private key.
 export const PKCS12_PASSWORD = "archive-password";
 
 export const PKCS12_ARCHIVE_B64 =
@@ -29,3 +29,54 @@ const bytesFromBase64 = (base64: string): Uint8Array =>
   Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 
 export const PKCS12_ARCHIVE = (): Uint8Array => bytesFromBase64(PKCS12_ARCHIVE_B64);
+
+// Matching 2048-bit RSA identity for successful cascade imports.
+const CASCADE_ARCHIVE_B64 =
+  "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" +
+  "CAA=";
+
+export const CASCADE_PKCS12_ARCHIVE = (): Uint8Array => bytesFromBase64(CASCADE_ARCHIVE_B64);

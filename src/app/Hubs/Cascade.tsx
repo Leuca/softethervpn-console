@@ -1,5 +1,8 @@
 import * as React from "react";
 import { useEditorDismiss } from "@app/managed/pendingDrafts";
+import { useManagedSession } from "@app/managed/ManagedSessionGate";
+import { useServer } from "@app/ServerContext";
+import { ClientCertificateGenerator } from "./ClientCertificateGenerator";
 import {
   Alert,
   Bullseye,
@@ -40,10 +43,12 @@ import { KeyValueTable } from "@app/components/KeyValueTable";
 import { binToBytes } from "@app/utils/blob_utils";
 import { recordChanged } from "@app/utils/dirty";
 import { formatOptionalDate } from "@app/utils/format";
-import { extractPkcs12KeyPair, isPkcs12File } from "@app/utils/pkcs12";
+import { extractPkcs12KeyPair, isPkcs12File, validateCascadeKeyPair } from "@app/utils/pkcs12";
 import { hashSoftEtherPassword } from "@app/utils/sha0";
 import { useTransitionRefresh } from "@app/utils/useTransitionRefresh";
 import { certificateBytesToDer } from "@app/utils/x509";
+import { PemConverter } from "@peculiar/x509";
+import { fromEvent } from "file-selector";
 
 // Cascade client-auth methods. RADIUS / NT domain auth is the plain-password
 // type (the server forwards the plaintext); "standard" password auth is SHA-0
@@ -60,7 +65,7 @@ const readCertBytes = (
   file: File,
   onBytes: (b: Uint8Array) => void,
   onError: (m: string) => void,
-): void => {
+): FileReader => {
   const reader = new FileReader();
   reader.onload = () => {
     try {
@@ -72,6 +77,7 @@ const readCertBytes = (
   };
   reader.onerror = () => onError("The certificate file could not be read.");
   reader.readAsArrayBuffer(file);
+  return reader;
 };
 
 // Read a private key. The RPC decodes the key with no passphrase
@@ -81,10 +87,15 @@ const readKeyBytes = (
   file: File,
   onBytes: (b: Uint8Array) => void,
   onError: (m: string) => void,
-): void => {
+): FileReader => {
   const reader = new FileReader();
   reader.onload = () => {
-    const bytes = new Uint8Array(reader.result as ArrayBuffer);
+    let bytes = new Uint8Array(reader.result as ArrayBuffer);
+    // DER keys start with an ASN.1 SEQUENCE; never interpret their contents as PEM text.
+    if (bytes[0] === 0x30) {
+      onBytes(bytes);
+      return;
+    }
     const text = new TextDecoder("latin1").decode(bytes);
     if (/ENCRYPTED PRIVATE KEY|Proc-Type:\s*4,\s*ENCRYPTED|DEK-Info:/i.test(text)) {
       onError(
@@ -92,10 +103,23 @@ const readKeyBytes = (
       );
       return;
     }
+    if (text.includes("-----BEGIN ")) {
+      try {
+        const blocks = PemConverter.decodeWithHeaders(text);
+        if (blocks.length !== 1 || !/^(?:RSA )?PRIVATE KEY$/.test(blocks[0].type)) {
+          throw new Error("Expected one private key.");
+        }
+        bytes = new Uint8Array(blocks[0].rawData);
+      } catch {
+        onError("The file does not contain a single unencrypted PEM private key.");
+        return;
+      }
+    }
     onBytes(bytes);
   };
   reader.onerror = () => onError("The private key file could not be read.");
   reader.readAsArrayBuffer(file);
+  return reader;
 };
 
 // _bin fields round-tripped from GetLink arrive as base64 strings; convert to
@@ -339,18 +363,110 @@ const ProxyFields: React.FunctionComponent<{
   );
 };
 
-// Shared destination-server certificate verification editor. SoftEther stores a
-// boolean verification flag and an optional pinned server certificate.
+const emptyServerCertificateUpload = { filename: "", reading: false, error: null };
+
+// Keep file resolution and reading with the draft across subdialogs.
+function useServerCertificateUpload() {
+  const [upload, setUpload] = React.useState<{
+    filename: string;
+    reading: boolean;
+    error: string | null;
+  }>(emptyServerCertificateUpload);
+  const reader = React.useRef<FileReader>();
+  const pendingDrop = React.useRef<object>();
+  const abort = React.useCallback(() => {
+    pendingDrop.current = undefined;
+    reader.current?.abort();
+    reader.current = undefined;
+  }, []);
+  React.useLayoutEffect(() => abort, [abort]);
+
+  const reset = () => {
+    abort();
+    setUpload(emptyServerCertificateUpload);
+  };
+  const read = (file: File, onBytes: (bytes: Uint8Array) => void) => {
+    abort();
+    const filename = file.name;
+    setUpload({ filename, reading: true, error: null });
+    const finish = (error: string | null) => {
+      reader.current = undefined;
+      setUpload({ filename, reading: false, error });
+    };
+    const pending = readCertBytes(
+      file,
+      (bytes) => {
+        if (reader.current !== pending) return;
+        onBytes(bytes);
+        finish(null);
+      },
+      (error) => {
+        if (reader.current === pending) finish(error);
+      },
+    );
+    reader.current = pending;
+  };
+  const beginDrop = (event: object) => {
+    abort();
+    pendingDrop.current = event;
+    setUpload({ ...emptyServerCertificateUpload, reading: true });
+  };
+  const finishDrop = (
+    event: object,
+    file: File | undefined,
+    onBytes: (bytes: Uint8Array) => void,
+  ) => {
+    if (pendingDrop.current !== event) return;
+    pendingDrop.current = undefined;
+    if (file) read(file, onBytes);
+    else {
+      setUpload({
+        ...emptyServerCertificateUpload,
+        error: "The dropped certificate file could not be opened.",
+      });
+    }
+  };
+  return {
+    upload,
+    read,
+    reset,
+    beginDrop,
+    finishDrop,
+    unresolved: upload.reading || upload.error !== null,
+  };
+}
+
+// SoftEther stores a verification flag and an optional pinned server certificate.
 const ServerCertificateFields: React.FunctionComponent<{
   idPrefix: string;
   get: (key: string) => unknown;
   set: (key: string, value: unknown) => void;
+  certificate: ReturnType<typeof useServerCertificateUpload>;
   onViewCert: (cert: Uint8Array | string) => void;
-}> = ({ idPrefix, get, set, onViewCert }) => {
-  const [filename, setFilename] = React.useState("");
-  const [error, setError] = React.useState<string | null>(null);
+}> = ({ idPrefix, get, set, certificate, onViewCert }) => {
+  const {
+    upload: { filename, reading, error },
+    read,
+    reset,
+    beginDrop,
+    finishDrop,
+    unresolved,
+  } = certificate;
   const checkServerCert = Boolean(get("CheckServerCert_bool"));
+  const showPin = checkServerCert || unresolved;
+  const active = React.useRef(false);
+  React.useLayoutEffect(() => {
+    active.current = showPin;
+    return () => {
+      active.current = false;
+    };
+  }, [showPin]);
   const pinnedCert = binToBytes(get("ServerCert_bin"));
+  const setPin = (bytes: Uint8Array) => set("ServerCert_bin", bytes);
+  const removePin = () => {
+    reset();
+    set("ServerCert_bin", undefined);
+  };
   return (
     <FormGroup label="Server certificate" fieldId={`${idPrefix}-servercert`}>
       <Checkbox
@@ -359,7 +475,7 @@ const ServerCertificateFields: React.FunctionComponent<{
         isChecked={checkServerCert}
         onChange={(_event, checked) => set("CheckServerCert_bool", checked)}
       />
-      {checkServerCert && (
+      {showPin && (
         <>
           {pinnedCert && (
             <Flex gap={{ default: "gapSm" }}>
@@ -373,15 +489,7 @@ const ServerCertificateFields: React.FunctionComponent<{
                 </Button>
               </FlexItem>
               <FlexItem>
-                <Button
-                  variant="link"
-                  isInline
-                  onClick={() => {
-                    setFilename("");
-                    setError(null);
-                    set("ServerCert_bin", undefined);
-                  }}
-                >
+                <Button variant="link" isInline onClick={removePin}>
                   Remove pinned certificate
                 </Button>
               </FlexItem>
@@ -389,7 +497,6 @@ const ServerCertificateFields: React.FunctionComponent<{
           )}
           <FileUpload
             id={`${idPrefix}-servercert`}
-            type="dataURL"
             filename={filename}
             filenamePlaceholder={
               pinnedCert
@@ -398,31 +505,33 @@ const ServerCertificateFields: React.FunctionComponent<{
             }
             browseButtonText={pinnedCert ? "Replace" : "Upload"}
             hideDefaultPreview
-            onFileInputChange={(_event, file) => {
-              setError(null);
-              setFilename(file.name);
-              readCertBytes(
-                file,
-                (bytes) => set("ServerCert_bin", bytes),
-                (message) => {
-                  setError(message);
-                  set("ServerCert_bin", undefined);
-                },
-              );
+            onFileInputChange={(event, file) => {
+              if (active.current && !("type" in event && event.type === "drop")) {
+                read(file, setPin);
+              }
             }}
-            onClearClick={() => {
-              setFilename("");
-              setError(null);
-              set("ServerCert_bin", undefined);
-            }}
+            clearButtonText={unresolved ? "Cancel replacement" : "Clear"}
+            isClearButtonDisabled={!unresolved && !filename}
+            onClearClick={unresolved ? reset : removePin}
             dropzoneProps={{
               accept: { "application/x-x509-ca-cert": [".cer", ".crt", ".cert", ".pem"] },
+              getFilesFromEvent: (event) => {
+                if ("type" in event && event.type === "drop") {
+                  beginDrop(event);
+                  return fromEvent(event).catch(() => []);
+                }
+                return fromEvent(event);
+              },
+              onDrop: (accepted, _rejected, event) => finishDrop(event, accepted[0], setPin),
             }}
             filenameAriaLabel="Server certificate file name"
           />
           <HelperText>
             <HelperTextItem variant={error ? "error" : "default"}>
-              {error ?? "If pinned, the server must present exactly this certificate."}
+              {error ??
+                (reading
+                  ? "Reading destination certificate..."
+                  : "If pinned, the server must present exactly this certificate.")}
             </HelperTextItem>
           </HelperText>
         </>
@@ -574,11 +683,9 @@ interface ClientCertificateUploadState {
   certError: string | null;
   keyFilename: string;
   keyError: string | null;
-  certificateIsPkcs12: boolean;
   pkcs12Bytes: Uint8Array | null;
   pkcs12Password: string;
   pkcs12Error: string | null;
-  openingPkcs12: boolean;
 }
 
 const emptyClientCertificateUpload = (): ClientCertificateUploadState => ({
@@ -586,12 +693,85 @@ const emptyClientCertificateUpload = (): ClientCertificateUploadState => ({
   certError: null,
   keyFilename: "",
   keyError: null,
-  certificateIsPkcs12: false,
   pkcs12Bytes: null,
   pkcs12Password: "",
   pkcs12Error: null,
-  openingPkcs12: false,
 });
+
+type ClientFileKind = "certificate" | "private key";
+type DropRead = {
+  current: () => boolean;
+  finish: () => void;
+  fail: (message: string) => void;
+};
+
+// The draft owns a drop from file selection through reading and pair validation.
+function useClientIdentityDrop() {
+  const [pending, setPending] = React.useState<{
+    event: object;
+    kind: ClientFileKind;
+    file?: File | null;
+    error?: string;
+  }>();
+  const operation = React.useRef<{ event: object; started: boolean; reader?: FileReader }>();
+  const abort = React.useCallback(() => {
+    const active = operation.current;
+    operation.current = undefined;
+    active?.reader?.abort();
+  }, []);
+  React.useLayoutEffect(() => abort, [abort]);
+  const reset = () => {
+    abort();
+    setPending(undefined);
+  };
+  const begin = (event: object, kind: ClientFileKind) => {
+    abort();
+    operation.current = { event, started: false };
+    setPending({ event, kind });
+  };
+  const finish = (event: object, kind: ClientFileKind, file: File | null) => {
+    if (operation.current?.event === event) setPending({ event, kind, file });
+  };
+  const startRead = (
+    start: (kind: ClientFileKind, file: File, drop: DropRead) => FileReader | undefined,
+  ) => {
+    const active = operation.current;
+    if (!active || active.started || !pending?.file || pending.event !== active.event) return;
+    active.started = true;
+    const current = () => operation.current === active;
+    active.reader = start(pending.kind, pending.file, {
+      current,
+      finish: () => {
+        if (!current()) return;
+        operation.current = undefined;
+        setPending(undefined);
+      },
+      fail: (error) => {
+        if (!current()) return;
+        operation.current = undefined;
+        setPending({ ...pending, file: null, error });
+      },
+    });
+  };
+  return { pending, begin, finish, startRead, reset };
+}
+
+const hasStagedClientKey = (upload: ClientCertificateUploadState, key: unknown) =>
+  Boolean((upload.keyFilename || upload.pkcs12Bytes) && key);
+
+const confirmDiscardStagedIdentity = (
+  upload: ClientCertificateUploadState,
+  certificate: unknown,
+  key: unknown,
+  action: string,
+) => {
+  const staged = hasStagedClientKey(upload, key)
+    ? "certificate and private key"
+    : upload.certFilename && certificate
+      ? "certificate"
+      : null;
+  return !staged || window.confirm(`Discard the staged ${staged} to ${action}?`);
+};
 
 // Shared authentication editor for the create and edit forms. Reads/writes
 // AuthType_u32, Username_str and the certificate ClientX_bin/ClientK_bin on the
@@ -608,9 +788,14 @@ const AuthFields: React.FunctionComponent<{
   ) => void;
   certificateUpload: ClientCertificateUploadState;
   setCertificateUpload: React.Dispatch<React.SetStateAction<ClientCertificateUploadState>>;
+  clientDrop: ReturnType<typeof useClientIdentityDrop>;
+  deferClientDrop: boolean;
   password: string;
   setPassword: (value: string) => void;
   passwordPlaceholder?: string;
+  onGenerate: () => void;
+  generatorRef: React.RefCallback<HTMLButtonElement>;
+  submitting: boolean;
   onViewCert: (cert: Uint8Array | string) => void;
 }> = ({
   idPrefix,
@@ -619,13 +804,19 @@ const AuthFields: React.FunctionComponent<{
   setCertificatePair,
   certificateUpload,
   setCertificateUpload,
+  clientDrop,
+  deferClientDrop,
   password,
   setPassword,
   passwordPlaceholder,
+  onGenerate,
+  generatorRef,
+  submitting,
   onViewCert,
 }) => {
   const { Anonymous, SHA0_Hashed_Password, PlainPassword, Cert } = VPN.VpnRpcClientAuthType;
   const authType = Number(get("AuthType_u32")) || Anonymous;
+  const hasClientCertificate = !!binToBytes(get("ClientX_bin"));
   const needsUsername =
     authType === SHA0_Hashed_Password || authType === PlainPassword || authType === Cert;
   const {
@@ -633,38 +824,57 @@ const AuthFields: React.FunctionComponent<{
     certError,
     keyFilename,
     keyError,
-    certificateIsPkcs12,
     pkcs12Bytes,
     pkcs12Password,
     pkcs12Error,
-    openingPkcs12,
   } = certificateUpload;
   const updateCertificateUpload = (update: Partial<ClientCertificateUploadState>) =>
     setCertificateUpload((current) => ({ ...current, ...update }));
-  const setCertFilename = (value: string) => updateCertificateUpload({ certFilename: value });
-  const setCertError = (value: string | null) => updateCertificateUpload({ certError: value });
   const setKeyFilename = (value: string) => updateCertificateUpload({ keyFilename: value });
   const setKeyError = (value: string | null) => updateCertificateUpload({ keyError: value });
-  const setCertificateIsPkcs12 = (value: boolean) =>
-    updateCertificateUpload({ certificateIsPkcs12: value });
-  const setPkcs12Bytes = (value: Uint8Array | null) =>
-    updateCertificateUpload({ pkcs12Bytes: value });
   const setPkcs12Password = (value: string) => updateCertificateUpload({ pkcs12Password: value });
   const setPkcs12Error = (value: string | null) => updateCertificateUpload({ pkcs12Error: value });
-  const setOpeningPkcs12 = (value: boolean) => updateCertificateUpload({ openingPkcs12: value });
+  const [openingPkcs12, setOpeningPkcs12] = React.useState(false);
 
   const clearClientIdentity = () => {
     setCertificatePair(undefined, undefined);
   };
-
-  const readPkcs12 = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => setPkcs12Bytes(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => {
-      setPkcs12Bytes(null);
-      setPkcs12Error("The PKCS #12 archive could not be read.");
+  const pickerRead = React.useRef<FileReader>();
+  const importEpoch = React.useRef(0);
+  const activeUpload = React.useRef<ClientCertificateUploadState>();
+  const uploadEvents = React.useRef(new WeakSet<object>());
+  React.useLayoutEffect(() => {
+    activeUpload.current = authType === Cert ? certificateUpload : undefined;
+    return () => {
+      activeUpload.current = undefined;
     };
-    reader.readAsArrayBuffer(file);
+  }, [authType, Cert, certificateUpload]);
+  const cancelReads = React.useCallback(() => {
+    pickerRead.current?.abort();
+    pickerRead.current = undefined;
+    ++importEpoch.current;
+  }, []);
+  React.useLayoutEffect(() => cancelReads, [cancelReads]);
+
+  const acceptUpload = (event: object) => {
+    if ("type" in event && event.type === "drop") return false;
+    if (activeUpload.current !== certificateUpload || uploadEvents.current.has(event)) return false;
+    // PatternFly delivers a picker selection through both its input and dropzone handlers.
+    uploadEvents.current.add(event);
+    if ("target" in event && event.target instanceof HTMLInputElement) event.target.value = "";
+    return true;
+  };
+  const confirmDiscardIdentity = (action: string) =>
+    confirmDiscardStagedIdentity(certificateUpload, get("ClientX_bin"), get("ClientK_bin"), action);
+  const confirmDiscardKey = (action: string) =>
+    !hasStagedClientKey(certificateUpload, get("ClientK_bin")) ||
+    window.confirm(`Discard the staged private key to ${action}?`);
+
+  const clearCertificateUpload = () => {
+    cancelReads();
+    setOpeningPkcs12(false);
+    clearClientIdentity();
+    setCertificateUpload(emptyClientCertificateUpload());
   };
 
   const openPkcs12 = async () => {
@@ -672,18 +882,134 @@ const AuthFields: React.FunctionComponent<{
       return;
     }
     setOpeningPkcs12(true);
+    const epoch = ++importEpoch.current;
     setPkcs12Error(null);
     try {
       const pair = await extractPkcs12KeyPair(pkcs12Bytes, pkcs12Password);
-      setCertificatePair(certificateBytesToDer(pair.certificate), pair.privateKey);
-      setPkcs12Password("");
+      if (epoch !== importEpoch.current) return;
+      const certificate = certificateBytesToDer(pair.certificate);
+      await validateCascadeKeyPair(certificate, pair.privateKey);
+      if (epoch !== importEpoch.current) return;
+      setCertificatePair(certificate, pair.privateKey);
+      updateCertificateUpload({ pkcs12Password: "" });
     } catch (error) {
+      if (epoch !== importEpoch.current) return;
       clearClientIdentity();
       setPkcs12Error(error instanceof Error ? error.message : String(error));
     } finally {
-      setOpeningPkcs12(false);
+      if (epoch === importEpoch.current) setOpeningPkcs12(false);
     }
   };
+
+  const startUpload = (kind: ClientFileKind, file: File, drop?: DropRead) => {
+    const certificate = binToBytes(get("ClientX_bin"));
+    const isKey = kind === "private key";
+    if (
+      isKey
+        ? !certificate || !confirmDiscardKey("replace the private key")
+        : !confirmDiscardIdentity("replace the certificate")
+    ) {
+      drop?.finish();
+      return undefined;
+    }
+    cancelReads();
+    setOpeningPkcs12(false);
+    const epoch = importEpoch.current;
+    const current = drop?.current ?? (() => importEpoch.current === epoch);
+    // A pending drop blocks submission; keep the prior identity until it succeeds or is cancelled.
+    if (!drop) {
+      if (isKey) {
+        set("ClientK_bin", undefined);
+        updateCertificateUpload({ keyFilename: "", keyError: null });
+      } else {
+        clearClientIdentity();
+        setCertificateUpload(emptyClientCertificateUpload());
+      }
+    }
+    const fail = (message: string) => {
+      if (!current()) return;
+      if (drop) drop.fail(message);
+      else if (isKey) updateCertificateUpload({ keyFilename: file.name, keyError: message });
+      else updateCertificateUpload({ certFilename: file.name, certError: message });
+    };
+    let reader: FileReader;
+    if (isKey && certificate) {
+      reader = readKeyBytes(
+        file,
+        (bytes) => {
+          void validateCascadeKeyPair(certificate, bytes)
+            .then(() => {
+              if (!current()) return;
+              setCertificatePair(certificate, bytes);
+              updateCertificateUpload({ keyFilename: file.name, keyError: null });
+              drop?.finish();
+            })
+            .catch((error) =>
+              fail(error instanceof Error ? error.message : "Could not validate the private key."),
+            );
+        },
+        fail,
+      );
+    } else {
+      const archive = isPkcs12File(file);
+      const accept = (bytes: Uint8Array) => {
+        if (!current()) return;
+        setCertificatePair(archive ? undefined : bytes, undefined);
+        setCertificateUpload({
+          ...emptyClientCertificateUpload(),
+          certFilename: file.name,
+          pkcs12Bytes: archive ? bytes : null,
+        });
+        drop?.finish();
+      };
+      if (archive) {
+        reader = new FileReader();
+        reader.onload = () => accept(new Uint8Array(reader.result as ArrayBuffer));
+        reader.onerror = () => fail("The PKCS #12 archive could not be read.");
+        reader.readAsArrayBuffer(file);
+      } else {
+        reader = readCertBytes(file, accept, fail);
+      }
+    }
+    if (!drop) pickerRead.current = reader;
+    return reader;
+  };
+
+  const { pending } = clientDrop;
+  React.useEffect(() => {
+    if (deferClientDrop || authType !== Cert || !pending?.file) return undefined;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) clientDrop.startRead(startUpload);
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  const dropHandlers = (
+    kind: ClientFileKind,
+  ): NonNullable<React.ComponentProps<typeof FileUpload>["dropzoneProps"]> => ({
+    noDrag: Boolean(pending && pending.kind !== kind),
+    getFilesFromEvent: (event) => {
+      if ("type" in event && event.type === "drop") {
+        clientDrop.begin(event, kind);
+        return fromEvent(event).catch(() => []);
+      }
+      return fromEvent(event);
+    },
+    onDrop: (accepted, _rejected, event) => clientDrop.finish(event, kind, accepted[0] ?? null),
+  });
+  const dropStatus = (kind: ClientFileKind) =>
+    pending?.kind === kind && (
+      <HelperText>
+        <HelperTextItem variant={pending.file === null ? "error" : "default"} aria-live="polite">
+          {pending.file === null
+            ? (pending.error ?? `The dropped ${kind} file could not be opened.`)
+            : `Opening dropped ${kind} file...`}
+        </HelperTextItem>
+      </HelperText>
+    );
 
   return (
     <>
@@ -691,7 +1017,14 @@ const AuthFields: React.FunctionComponent<{
         <FormSelect
           id={`${idPrefix}-auth`}
           value={authType}
-          onChange={(_event, value) => set("AuthType_u32", Number(value))}
+          onChange={(_event, value) => {
+            if (authType === Cert) {
+              if (!confirmDiscardIdentity("change authentication methods")) return;
+              clientDrop.reset();
+              clearCertificateUpload();
+            }
+            set("AuthType_u32", Number(value));
+          }}
           aria-label="Authentication method"
         >
           {LINK_AUTH_TYPES.map((option) => (
@@ -736,47 +1069,22 @@ const AuthFields: React.FunctionComponent<{
           >
             <FileUpload
               id={`${idPrefix}-cert`}
-              type="dataURL"
               filename={certFilename}
               filenamePlaceholder="Drag and drop or upload a certificate, .p12, or .pfx file"
               browseButtonText="Upload"
               hideDefaultPreview
-              onFileInputChange={(_event, file) => {
-                clearClientIdentity();
-                setCertError(null);
-                setKeyFilename("");
-                setKeyError(null);
-                setPkcs12Bytes(null);
-                setPkcs12Password("");
-                setPkcs12Error(null);
-                setCertFilename(file.name);
-                const archive = isPkcs12File(file);
-                setCertificateIsPkcs12(archive);
-                if (archive) {
-                  readPkcs12(file);
-                } else {
-                  readCertBytes(
-                    file,
-                    (bytes) => set("ClientX_bin", bytes),
-                    (message) => {
-                      setCertError(message);
-                      set("ClientX_bin", undefined);
-                    },
-                  );
-                }
+              isBrowseButtonDisabled={!!pending}
+              onFileInputChange={(event, file) => {
+                if (!pending && acceptUpload(event)) startUpload("certificate", file);
               }}
+              clearButtonText={pending?.kind === "certificate" ? "Cancel replacement" : "Clear"}
+              isClearButtonDisabled={pending ? pending.kind !== "certificate" : !certFilename}
               onClearClick={() => {
-                setCertFilename("");
-                setCertError(null);
-                setKeyFilename("");
-                setKeyError(null);
-                setCertificateIsPkcs12(false);
-                setPkcs12Bytes(null);
-                setPkcs12Password("");
-                setPkcs12Error(null);
-                clearClientIdentity();
+                if (pending) clientDrop.reset();
+                else if (confirmDiscardIdentity("clear the certificate")) clearCertificateUpload();
               }}
               dropzoneProps={{
+                ...dropHandlers("certificate"),
                 accept: {
                   "application/x-x509-ca-cert": [".cer", ".crt", ".cert", ".pem"],
                   "application/x-pkcs12": [".p12", ".pfx"],
@@ -784,44 +1092,63 @@ const AuthFields: React.FunctionComponent<{
               }}
               filenameAriaLabel="Client certificate or PKCS #12 file name"
             />
+            {dropStatus("certificate")}
             {certError && (
               <HelperText>
                 <HelperTextItem variant="error">{certError}</HelperTextItem>
               </HelperText>
             )}
+            {globalThis.isSecureContext && globalThis.crypto?.subtle ? (
+              <Button
+                variant="secondary"
+                icon={<PlusCircleIcon />}
+                ref={generatorRef}
+                id={`${idPrefix}-generate-certificate`}
+                isDisabled={submitting || openingPkcs12}
+                onClick={onGenerate}
+              >
+                Generate certificate
+              </Button>
+            ) : (
+              <HelperText>
+                <HelperTextItem>
+                  Certificate generation requires a secure browser context.
+                </HelperTextItem>
+              </HelperText>
+            )}
           </FormGroup>
-          {!certificateIsPkcs12 ? (
+          {!pkcs12Bytes ? (
             <>
               <FormGroup label="Private key" isRequired fieldId={`${idPrefix}-key`}>
                 <FileUpload
                   id={`${idPrefix}-key`}
-                  type="dataURL"
+                  isDisabled={!hasClientCertificate}
                   filename={keyFilename}
                   filenamePlaceholder="Drag and drop or upload the private key"
                   browseButtonText="Upload"
                   hideDefaultPreview
-                  onFileInputChange={(_event, file) => {
-                    setKeyError(null);
-                    setKeyFilename(file.name);
-                    readKeyBytes(
-                      file,
-                      (bytes) => set("ClientK_bin", bytes),
-                      (message) => {
-                        setKeyError(message);
-                        set("ClientK_bin", undefined);
-                      },
-                    );
+                  isBrowseButtonDisabled={!!pending}
+                  onFileInputChange={(event, file) => {
+                    if (!pending && acceptUpload(event)) startUpload("private key", file);
                   }}
+                  clearButtonText={pending?.kind === "private key" ? "Cancel replacement" : "Clear"}
+                  isClearButtonDisabled={pending ? pending.kind !== "private key" : !keyFilename}
                   onClearClick={() => {
+                    if (pending) return clientDrop.reset();
+                    if (!confirmDiscardKey("clear the private key")) return;
+                    cancelReads();
                     setKeyFilename("");
                     setKeyError(null);
                     set("ClientK_bin", undefined);
                   }}
                   dropzoneProps={{
+                    ...dropHandlers("private key"),
+                    disabled: !hasClientCertificate,
                     accept: { "application/octet-stream": [".key", ".pem", ".der"] },
                   }}
                   filenameAriaLabel="Private key file name"
                 />
+                {dropStatus("private key")}
                 {keyError && (
                   <HelperText>
                     <HelperTextItem variant="error">{keyError}</HelperTextItem>
@@ -836,6 +1163,7 @@ const AuthFields: React.FunctionComponent<{
                   type="password"
                   id={`${idPrefix}-pkcs12-password`}
                   value={pkcs12Password}
+                  isDisabled={openingPkcs12 || !!pending}
                   onChange={(_event, value) => {
                     setPkcs12Password(value);
                     clearClientIdentity();
@@ -853,7 +1181,7 @@ const AuthFields: React.FunctionComponent<{
               <Button
                 variant="secondary"
                 onClick={openPkcs12}
-                isDisabled={!pkcs12Bytes || openingPkcs12}
+                isDisabled={openingPkcs12 || !!pending}
                 isLoading={openingPkcs12}
               >
                 Open archive
@@ -863,7 +1191,7 @@ const AuthFields: React.FunctionComponent<{
                   <HelperTextItem variant="error">{pkcs12Error}</HelperTextItem>
                 </HelperText>
               )}
-              {binToBytes(get("ClientX_bin")) && binToBytes(get("ClientK_bin")) && !pkcs12Error && (
+              {hasClientCertificate && binToBytes(get("ClientK_bin")) && !pkcs12Error && (
                 <HelperText>
                   <HelperTextItem variant="success">
                     Certificate and private key are ready.
@@ -872,7 +1200,7 @@ const AuthFields: React.FunctionComponent<{
               )}
             </>
           )}
-          {binToBytes(get("ClientX_bin")) && !certError && !pkcs12Error && (
+          {hasClientCertificate && !certError && !pkcs12Error && (
             <Button
               variant="link"
               isInline
@@ -888,6 +1216,24 @@ const AuthFields: React.FunctionComponent<{
 };
 
 const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
+  const session = useManagedSession()?.current;
+  const { info } = useServer();
+  const hostingServer = session
+    ? `${session.host}:${session.port}`
+    : String(info.ServerHostName_str || window.location.host);
+  const [generatorFor, setGeneratorFor] = React.useState<"create" | "edit" | null>(null);
+  const restoreGeneratorFocus = React.useRef(false);
+  const closeGenerator = () => {
+    restoreGeneratorFocus.current = true;
+    setGeneratorFor(null);
+  };
+  const generatorRef = React.useCallback((button: HTMLButtonElement | null) => {
+    if (button && restoreGeneratorFocus.current) {
+      restoreGeneratorFocus.current = false;
+      button.focus();
+    }
+  }, []);
+  const editRequestId = React.useRef(0);
   const [links, setLinks] = React.useState<VPN.VpnRpcEnumLinkItem[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -913,6 +1259,10 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   const [serverCert, setServerCert] = React.useState<Record<string, unknown>>({
     CheckServerCert_bool: false,
   });
+  const createPin = useServerCertificateUpload();
+  const editPin = useServerCertificateUpload();
+  const createClientDrop = useClientIdentityDrop();
+  const editClientDrop = useClientIdentityDrop();
   // Certificate to show in the shared viewer (staged-create or loaded-edit bytes).
   const [viewCert, setViewCert] = React.useState<Uint8Array | string | null>(null);
   // Advanced tuning for a new cascade.
@@ -978,6 +1328,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   );
 
   const openCreate = () => {
+    ++editRequestId.current;
     setError(null);
     setName("");
     setHost("");
@@ -987,14 +1338,33 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
     setPassword("");
     setCreateCertificateUpload(emptyClientCertificateUpload());
     setServerCert({ CheckServerCert_bool: false });
+    createPin.reset();
+    createClientDrop.reset();
     setAdvanced({ ...ADVANCED_DEFAULTS });
     setProxy({ ProxyType_u32: VPN.VpnRpcProxyType.Direct });
     setCreatePolicy({});
     setCreateOpen(true);
   };
 
+  const closeCreate = () => {
+    setCreateOpen(false);
+    createPin.reset();
+    createClientDrop.reset();
+    setAuth({ AuthType_u32: VPN.VpnRpcClientAuthType.Anonymous });
+    setCreateCertificateUpload(emptyClientCertificateUpload());
+  };
+  const closeEdit = () => {
+    setEdit(null);
+    editPin.reset();
+    editClientDrop.reset();
+    setEditOriginal(null);
+    setEditCertificateUpload(emptyClientCertificateUpload());
+  };
+
   const portNum = Number(port);
   const canCreate =
+    !createPin.unresolved &&
+    !createClientDrop.pending &&
     name.trim().length > 0 &&
     host.trim().length > 0 &&
     destHub.trim().length > 0 &&
@@ -1020,21 +1390,25 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       ...proxy,
       ...createPolicy,
     });
-    coerceLinkNumbers(link as unknown as Record<string, unknown>);
+    const fields = link as unknown as Record<string, unknown>;
+    coerceLinkNumbers(fields);
     const serverCertBytes = binToBytes(serverCert.ServerCert_bin);
     if (serverCertBytes) {
       link.ServerCert_bin = serverCertBytes;
     } else {
-      delete (link as unknown as Record<string, unknown>).ServerCert_bin;
+      delete fields.ServerCert_bin;
     }
-    applyAuth(link as unknown as Record<string, unknown>, (key) => auth[key], password);
+    // Omit the RPC constructor's empty defaults; applyAuth adds the pair for certificate auth.
+    delete fields.ClientX_bin;
+    delete fields.ClientK_bin;
+    applyAuth(fields, (key) => auth[key], password);
     setSubmitting(true);
     setError(null);
     api
       .CreateLink(link)
       .then(() => {
         setSubmitting(false);
-        setCreateOpen(false);
+        closeCreate();
         load();
       })
       .catch((e) => {
@@ -1081,6 +1455,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   );
 
   const openStatus = (accountName: string) => {
+    ++editRequestId.current;
     setStatus({ name: accountName, status: null, error: null });
     loadStatus(accountName).catch(() => undefined);
   };
@@ -1097,23 +1472,57 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   // Load the full cascade config for inspection / editing. GetLink is keyed by
   // the local hub (HubName_Ex_str) and the account name.
   const openEdit = (accountName: string) => {
+    const request = ++editRequestId.current;
     setError(null);
     setEditPassword("");
     setEditTouched(new Set());
     setEditCertificateUpload(emptyClientCertificateUpload());
+    editPin.reset();
+    editClientDrop.reset();
     api
       .GetLink(new VPN.VpnRpcCreateLink({ HubName_Ex_str: hub, AccountName_utf: accountName }))
       .then((response) => {
+        if (request !== editRequestId.current) return;
         const record = response as unknown as Record<string, unknown>;
         setEdit(record);
         setEditOriginal(record);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        if (request === editRequestId.current) setError(String(e));
+      });
   };
 
   const setEditField = (key: string, value: unknown) => {
-    setEditTouched((prev) => new Set(prev).add(key));
-    setEdit((prev) => (prev ? { ...prev, [key]: value } : prev));
+    const restoreIdentity =
+      key === "AuthType_u32" &&
+      value === VPN.VpnRpcClientAuthType.Cert &&
+      Number(editOriginal?.AuthType_u32) === value;
+    setEditTouched((prev) => {
+      const touched = new Set(prev).add(key);
+      if (restoreIdentity) {
+        touched.delete("ClientX_bin");
+        touched.delete("ClientK_bin");
+      }
+      return touched;
+    });
+    setEdit(
+      (prev) =>
+        prev && {
+          ...prev,
+          [key]: value,
+          ...(restoreIdentity && {
+            ClientX_bin: editOriginal?.ClientX_bin,
+            ClientK_bin: editOriginal?.ClientK_bin,
+          }),
+        },
+    );
+  };
+
+  const setCreatePair = (ClientX_bin?: Uint8Array, ClientK_bin?: Uint8Array) =>
+    setAuth((prev) => ({ ...prev, ClientX_bin, ClientK_bin }));
+  const setEditPair = (ClientX_bin?: Uint8Array, ClientK_bin?: Uint8Array) => {
+    setEdit((prev) => prev && { ...prev, ClientX_bin, ClientK_bin });
+    setEditTouched((prev) => new Set(prev).add("ClientX_bin").add("ClientK_bin"));
   };
 
   const saveEdit = () => {
@@ -1147,7 +1556,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       .SetLink(obj)
       .then(() => {
         setSubmitting(false);
-        setEdit(null);
+        closeEdit();
         load();
       })
       .catch((e) => {
@@ -1178,7 +1587,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   const isLoading = links === null && error === null;
   // A sub-modal (cert viewer or policy editor) is open; the create/edit modal
   // steps aside so only one modal is active at a time (screen-reader a11y).
-  const subModalOpen = viewCert !== null || policyFor !== null;
+  const subModalOpen = viewCert !== null || policyFor !== null || generatorFor !== null;
   const authTouched = AUTH_KEYS.some((key) => editTouched.has(key)) || editPassword.length > 0;
   const proxyTouched = PROXY_KEYS.some((key) => editTouched.has(key));
   const advancedTouched = ADVANCED_KEYS.some((key) => editTouched.has(key));
@@ -1194,19 +1603,26 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       auth,
       password,
       createCertificateUpload,
+      createClientDrop.pending?.kind,
       serverCert,
+      createPin.upload,
       advanced,
       proxy,
       createPolicy,
     ],
-    () => setCreateOpen(false),
+    closeCreate,
   );
 
   const dismissEdit = useEditorDismiss(
     edit !== null,
-    [edit, editPassword, editCertificateUpload],
-    () => setEdit(null),
+    [edit, editPassword, editCertificateUpload, editClientDrop.pending?.kind, editPin.upload],
+    closeEdit,
   );
+
+  const generatingForCreate = generatorFor === "create";
+  const generatorAuth = generatingForCreate ? auth : edit;
+  const generatorUpload = generatingForCreate ? createCertificateUpload : editCertificateUpload;
+  const generatorDrop = generatingForCreate ? createClientDrop : editClientDrop;
 
   return (
     <Flex
@@ -1297,7 +1713,13 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                               onClick: () => setOnline(l.AccountName_utf, true),
                             },
                         { isSeparator: true },
-                        { title: "Delete", onClick: () => setPendingDelete(l.AccountName_utf) },
+                        {
+                          title: "Delete",
+                          onClick: () => {
+                            ++editRequestId.current;
+                            setPendingDelete(l.AccountName_utf);
+                          },
+                        },
                       ]}
                     />
                   </Td>
@@ -1312,6 +1734,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       <Modal
         variant={ModalVariant.small}
         isOpen={createOpen && !subModalOpen}
+        elementToFocus={restoreGeneratorFocus.current ? "#link-generate-certificate" : undefined}
         onClose={() => !submitting && dismissCreate()}
       >
         <ModalHeader title="New cascade connection" />
@@ -1357,17 +1780,16 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
             </FormGroup>
             <AuthFields
               idPrefix="link"
+              onGenerate={() => setGeneratorFor("create")}
+              generatorRef={generatorRef}
+              submitting={submitting}
               get={(key) => auth[key]}
               set={(key, value) => setAuth((prev) => ({ ...prev, [key]: value }))}
-              setCertificatePair={(certificate, privateKey) =>
-                setAuth((prev) => ({
-                  ...prev,
-                  ClientX_bin: certificate,
-                  ClientK_bin: privateKey,
-                }))
-              }
+              setCertificatePair={setCreatePair}
               certificateUpload={createCertificateUpload}
               setCertificateUpload={setCreateCertificateUpload}
+              clientDrop={createClientDrop}
+              deferClientDrop={subModalOpen}
               password={password}
               setPassword={setPassword}
               onViewCert={setViewCert}
@@ -1376,6 +1798,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
               idPrefix="link"
               get={(key) => serverCert[key]}
               set={(key, value) => setServerCert((prev) => ({ ...prev, [key]: value }))}
+              certificate={createPin}
               onViewCert={setViewCert}
             />
             <ProxyFields
@@ -1416,6 +1839,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       <Modal
         variant={ModalVariant.medium}
         isOpen={edit !== null && !subModalOpen}
+        elementToFocus={restoreGeneratorFocus.current ? "#edit-generate-certificate" : undefined}
         onClose={() => !submitting && dismissEdit()}
       >
         <ModalHeader
@@ -1455,22 +1879,16 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
               </FormGroup>
               <AuthFields
                 idPrefix="edit"
+                onGenerate={() => setGeneratorFor("edit")}
+                generatorRef={generatorRef}
+                submitting={submitting}
                 get={(key) => edit[key]}
                 set={setEditField}
-                setCertificatePair={(certificate, privateKey) => {
-                  setEdit((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          ClientX_bin: certificate,
-                          ClientK_bin: privateKey,
-                        }
-                      : prev,
-                  );
-                  setEditTouched((prev) => new Set(prev).add("ClientX_bin").add("ClientK_bin"));
-                }}
+                setCertificatePair={setEditPair}
                 certificateUpload={editCertificateUpload}
                 setCertificateUpload={setEditCertificateUpload}
+                clientDrop={editClientDrop}
+                deferClientDrop={subModalOpen}
                 password={editPassword}
                 setPassword={(value) => {
                   setEditTouched((prev) => new Set(prev).add("PlainPassword_str"));
@@ -1483,6 +1901,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                 idPrefix="edit"
                 get={(key) => edit[key]}
                 set={setEditField}
+                certificate={editPin}
                 onViewCert={setViewCert}
               />
               <ProxyFields idPrefix="edit" get={(key) => edit[key]} set={setEditField} />
@@ -1503,6 +1922,8 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
               !edit ||
               !editDirty ||
               submitting ||
+              editPin.unresolved ||
+              !!editClientDrop.pending ||
               String(edit.Hostname_str ?? "").trim().length === 0 ||
               String(edit.HubName_str ?? "").trim().length === 0 ||
               !(Number(edit.Port_u32) >= 1 && Number(edit.Port_u32) <= 65535) ||
@@ -1522,6 +1943,45 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
         </ModalFooter>
       </Modal>
 
+      {generatorFor && generatorAuth && (!generatingForCreate || createOpen) && (
+        <ClientCertificateGenerator
+          cascade
+          userName={String(generatorAuth.Username_str ?? "")}
+          hostingServer={hostingServer}
+          saveAction={generatingForCreate ? "Create" : "Save"}
+          onClose={closeGenerator}
+          onUse={(certificate, filename, privateKey) => {
+            const confirmed = generatorDrop.pending
+              ? window.confirm(
+                  "Discard the pending replacement and any staged client identity to use the generated certificate?",
+                )
+              : confirmDiscardStagedIdentity(
+                  generatorUpload,
+                  generatorAuth.ClientX_bin,
+                  generatorAuth.ClientK_bin,
+                  "use the generated certificate",
+                );
+            if (!confirmed) {
+              privateKey.fill(0);
+              return;
+            }
+            generatorDrop.reset();
+            const upload = {
+              ...emptyClientCertificateUpload(),
+              certFilename: filename,
+              keyFilename: "Generated private key",
+            };
+            if (generatingForCreate) {
+              setCreatePair(certificate, privateKey);
+              setCreateCertificateUpload(upload);
+            } else {
+              setEditPair(certificate, privateKey);
+              setEditCertificateUpload(upload);
+            }
+            closeGenerator();
+          }}
+        />
+      )}
       {/* Connection status */}
       <Modal variant={ModalVariant.medium} isOpen={status !== null} onClose={() => setStatus(null)}>
         <ModalHeader title={status ? `Cascade status: ${status.name}` : ""} />

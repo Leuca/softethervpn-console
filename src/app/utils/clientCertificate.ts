@@ -108,6 +108,8 @@ export async function generateClientCertificate(commonName: string) {
   );
   const certificatePem = certificate.toString("pem");
   const fingerprint = new Uint8Array(await certificate.getThumbprint("SHA-256", crypto));
+  const exportPrivateKeyDer = async () =>
+    new Uint8Array(await crypto.subtle.exportKey("pkcs8", keys.privateKey));
   return {
     certificateDer: new Uint8Array(certificate.rawData),
     certificatePem,
@@ -115,12 +117,13 @@ export async function generateClientCertificate(commonName: string) {
     fingerprintSha256: Array.from(fingerprint, (byte) =>
       byte.toString(16).padStart(2, "0").toUpperCase(),
     ).join(":"),
+    exportPrivateKeyDer,
     async exportUnencryptedPrivateKeyPem(): Promise<string> {
-      const pkcs8 = await crypto.subtle.exportKey("pkcs8", keys.privateKey);
+      const pkcs8 = await exportPrivateKeyDer();
       try {
         return PemConverter.encode(pkcs8, PemConverter.PrivateKeyTag);
       } finally {
-        new Uint8Array(pkcs8).fill(0);
+        pkcs8.fill(0);
       }
     },
     exportPkcs12: (password: string, signal?: AbortSignal) =>

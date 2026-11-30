@@ -28,20 +28,29 @@ import { generateClientCertificate } from "@app/utils/clientCertificate";
 type Format = "pkcs12" | "pem";
 type Identity = Awaited<ReturnType<typeof generateClientCertificate>>;
 
-export function UserCertificateGenerator({
-  userName,
-  onClose,
-  onUse,
-}: {
+type GeneratorProps = {
   userName: string;
   onClose: () => void;
-  onUse: (publicDer: Uint8Array, filename: string) => void;
-}) {
+} & (
+  | {
+      cascade?: false;
+      onUse: (publicDer: Uint8Array, filename: string) => void;
+    }
+  | {
+      cascade: true;
+      hostingServer: string;
+      saveAction: "Create" | "Save";
+      onUse: (publicDer: Uint8Array, filename: string, privateDer: Uint8Array) => void;
+    }
+);
+
+export function ClientCertificateGenerator(props: GeneratorProps) {
+  const { userName, onClose } = props;
   const id = React.useId();
   const initialName = Array.from(userName.trim()).slice(0, 64).join("");
   const [commonName, setCommonName] = React.useState(initialName);
   const [identity, setIdentity] = React.useState<Identity | null>(null);
-  const [format, setFormat] = React.useState<Format>("pkcs12");
+  const [format, setFormat] = React.useState<Format>(props.cascade ? "pem" : "pkcs12");
   const [password, setPassword] = React.useState("");
   const [prepared, setPrepared] = React.useState<Blob | null>(null);
   const [downloadedCertificate, setDownloadedCertificate] = React.useState(false);
@@ -85,7 +94,7 @@ export function UserCertificateGenerator({
   const selectFormat = (next: Format) => {
     if (next === format) return;
     setFormat(next);
-    setDownloadedCertificate(false);
+    if (!props.cascade) setDownloadedCertificate(false);
     setDownloadedKey(false);
     setPassword("");
     setPrepared(null);
@@ -97,7 +106,7 @@ export function UserCertificateGenerator({
       .replace(/[^a-z0-9_-]+/g, "-")
       .replace(/^[-_]+|[-_]+$/g, "") || "vpn-user";
   const certificateName = `${basename}-certificate.pem`;
-  const downloadsStarted = downloadedCertificate && downloadedKey;
+  const downloadsStarted = downloadedCertificate && (props.cascade || downloadedKey);
   const prepareArchive = () => {
     if (!identity) return;
     void run(
@@ -143,6 +152,15 @@ export function UserCertificateGenerator({
       <ModalHeader title="Generate certificate" labelId={id} />
       <ModalBody>
         <FormErrorAlert title="Certificate operation failed" error={error} />
+        {props.cascade && (
+          <HelperText>
+            <HelperTextItem>
+              Register only the public certificate on the destination. {props.saveAction} sends the
+              private key to the cascade host{" "}
+              <strong style={{ overflowWrap: "anywhere" }}>{props.hostingServer}</strong>.
+            </HelperTextItem>
+          </HelperText>
+        )}
         <Form
           id={`${id}-form`}
           onSubmit={(event) => {
@@ -218,7 +236,7 @@ export function UserCertificateGenerator({
                 </HelperText>
               )}
               <Flex gap={{ default: "gapSm" }}>
-                {format === "pem" && (
+                {(format === "pem" || props.cascade) && (
                   <Button
                     variant="secondary"
                     icon={<DownloadIcon />}
@@ -252,7 +270,7 @@ export function UserCertificateGenerator({
                     icon={<DownloadIcon />}
                     onClick={() => {
                       downloadBlob(prepared, `${basename}.p12`);
-                      setDownloadedCertificate(true);
+                      if (!props.cascade) setDownloadedCertificate(true);
                       setDownloadedKey(true);
                     }}
                   >
@@ -279,9 +297,11 @@ export function UserCertificateGenerator({
                 !downloadsStarted && (
                   <HelperText>
                     <HelperTextItem>
-                      {format === "pkcs12"
-                        ? "Download the archive to use this certificate."
-                        : "Download both PEM files to use this certificate."}
+                      {props.cascade
+                        ? "Download the public certificate to use this identity."
+                        : format === "pkcs12"
+                          ? "Download the archive to use this certificate."
+                          : "Download both PEM files to use this certificate."}
                     </HelperTextItem>
                   </HelperText>
                 )
@@ -304,8 +324,17 @@ export function UserCertificateGenerator({
       <ModalFooter>
         {identity ? (
           <Button
-            isDisabled={!downloadsStarted || busy}
-            onClick={() => onUse(identity.certificateDer, certificateName)}
+            isDisabled={!downloadsStarted}
+            isAriaDisabled={downloadsStarted && busy}
+            onClick={() => {
+              if (props.cascade) {
+                void run(identity.exportPrivateKeyDer, (key) =>
+                  props.onUse(identity.certificateDer, certificateName, key),
+                );
+              } else {
+                props.onUse(identity.certificateDer, certificateName);
+              }
+            }}
           >
             Use certificate
           </Button>

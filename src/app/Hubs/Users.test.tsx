@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Users } from "./Users";
-import { UserCertificateGenerator } from "./UserCertificateGenerator";
+import { ClientCertificateGenerator } from "./ClientCertificateGenerator";
 import { api } from "@app/utils/vpnrpc_settings";
 import { downloadBlob } from "@app/utils/blob_utils";
 import { generateClientCertificate, importPkcs12Certificate } from "@app/utils/clientCertificate";
@@ -51,6 +51,9 @@ const testIdentity = () => ({
   fingerprintSha256: "AB:CD:EF",
   exportPkcs12: vi.fn().mockResolvedValue(new Uint8Array([9, 8, 7, 6])),
   exportUnencryptedPrivateKeyPem: vi.fn().mockResolvedValue(testPrivateKey),
+  exportPrivateKeyDer: vi.fn(() => {
+    throw new Error("User editor must not stage a private key");
+  }),
 });
 const secureBrowser = () => {
   vi.stubGlobal("isSecureContext", true);
@@ -830,7 +833,7 @@ describe("Users", () => {
       generate.mockResolvedValueOnce(identity);
       const user = userEvent.setup();
       const { unmount } = render(
-        <UserCertificateGenerator userName="bob" onClose={vi.fn()} onUse={vi.fn()} />,
+        <ClientCertificateGenerator userName="bob" onClose={vi.fn()} onUse={vi.fn()} />,
       );
       await user.click(screen.getByRole("button", { name: "Generate" }));
       await user.click(await screen.findByRole("button", { name: "PEM" }));
