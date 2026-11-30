@@ -3,9 +3,6 @@ import * as VPN from "vpnrpc/dist/vpnrpc";
 import { consoleMode } from "@app/consoleMode";
 import { connectionId, connectionPath } from "@app/managed/connection";
 
-// Output JSON-RPC request / reply strings to the debug console.
-VPN.VpnServerRpc.SetDebugMode(process.env.NODE_ENV === "development");
-
 const isTransientLoadFailure = (error: unknown): boolean => {
   const message = String(error);
   return (

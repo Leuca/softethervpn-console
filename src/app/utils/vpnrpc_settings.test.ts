@@ -5,8 +5,31 @@ vi.mock("@app/consoleMode", () => ({ consoleMode: "managed" }));
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.resetModules();
   window.history.replaceState(null, "", "/");
+});
+
+it("does not log raw RPC requests or responses in development", async () => {
+  vi.stubEnv("NODE_ENV", "development");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const post = vi.spyOn(VPN.HttpClient.prototype, "PostAsync").mockResolvedValue({
+    Body: JSON.stringify({ jsonrpc: "2.0", id: "1", result: { value: "dummy response" } }),
+  });
+  const { createManagedRpc } = await import("./vpnrpc_settings");
+  const id = "a".repeat(43);
+
+  await expect(createManagedRpc(id).CallAsync("Test", { value: "dummy request" })).resolves.toEqual(
+    {
+      value: "dummy response",
+    },
+  );
+  expect(post).toHaveBeenCalledOnce();
+  expect(JSON.parse(post.mock.calls[0][2])).toMatchObject({
+    method: "Test",
+    params: { value: "dummy request" },
+  });
+  expect(log).not.toHaveBeenCalled();
 });
 
 it("keeps generated methods and read retries bound to the original document connection", async () => {
