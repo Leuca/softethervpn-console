@@ -106,14 +106,18 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
       .replace(/[^a-z0-9_-]+/g, "-")
       .replace(/^[-_]+|[-_]+$/g, "") || "vpn-user";
   const certificateName = `${basename}-certificate.pem`;
+  const archiveBasename = `${basename}-identity`;
   const downloadsStarted = downloadedCertificate && (props.cascade || downloadedKey);
   const prepareArchive = () => {
     if (!identity) return;
     void run(
-      async (signal) =>
-        new Blob([new Uint8Array(await identity.exportPkcs12(password, signal))], {
-          type: "application/x-pkcs12",
-        }),
+      async (signal) => {
+        const { zipSync } = await import("fflate");
+        const archive = await identity.exportPkcs12(password, signal);
+        signal.throwIfAborted();
+        const zip = zipSync({ [`${archiveBasename}.p12`]: archive }, { level: 0 });
+        return new Blob([new Uint8Array(zip)], { type: "application/zip" });
+      },
       (blob) => {
         setPrepared(blob);
         setPassword("");
@@ -269,12 +273,12 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
                     variant="secondary"
                     icon={<DownloadIcon />}
                     onClick={() => {
-                      downloadBlob(prepared, `${basename}.p12`);
+                      downloadBlob(prepared, `${archiveBasename}.zip`);
                       if (!props.cascade) setDownloadedCertificate(true);
                       setDownloadedKey(true);
                     }}
                   >
-                    Download PKCS #12
+                    Download ZIP
                   </Button>
                 ) : (
                   <Button

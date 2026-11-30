@@ -3,11 +3,14 @@ import { webcrypto } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unzipSync } from "fflate";
 import { Users } from "./Users";
 import { ClientCertificateGenerator } from "./ClientCertificateGenerator";
 import { api } from "@app/utils/vpnrpc_settings";
 import { downloadBlob } from "@app/utils/blob_utils";
 import { generateClientCertificate, importPkcs12Certificate } from "@app/utils/clientCertificate";
+import { extractPkcs12KeyPair } from "@app/utils/pkcs12";
+import { CASCADE_PKCS12_ARCHIVE, PKCS12_PASSWORD } from "@app/utils/pkcs12.fixture";
 import { PendingDraftsProvider } from "@app/managed/pendingDrafts";
 import {
   SELF_SIGNED_CERT_B64,
@@ -699,39 +702,53 @@ describe("Users", () => {
     },
   );
 
-  it("downloads a generated PKCS #12 identity locally and sends only the certificate on Create", async () => {
+  it("downloads an unchanged password-protected PKCS #12 with safe AUX filenames and sends only the certificate on Create", async () => {
     secureBrowser();
     const identity = testIdentity();
+    const archive = CASCADE_PKCS12_ARCHIVE();
+    identity.exportPkcs12.mockResolvedValue(archive);
     generate.mockResolvedValue(identity);
     enumUser.mockResolvedValue({ UserList: [alice] });
     createUser.mockResolvedValue({});
     const user = userEvent.setup();
     render(<Users hub="DEFAULT" />);
     await user.click(await screen.findByRole("button", { name: /new user/i }));
-    await user.type(screen.getByLabelText("User name"), "new-cert-user");
+    await user.type(screen.getByLabelText("User name"), "AUX");
     await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
     await user.click(screen.getByRole("button", { name: "Generate certificate" }));
-    expect(screen.getByLabelText(/^Common name/)).toHaveValue("new-cert-user");
+    expect(screen.getByLabelText(/^Common name/)).toHaveValue("AUX");
     await user.click(screen.getByRole("button", { name: "Generate" }));
     expect(await screen.findByText("AB:CD:EF")).toBeVisible();
     expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
-    await user.type(screen.getByLabelText(/^New archive password/), testPassword);
+    await user.type(screen.getByLabelText(/^New archive password/), PKCS12_PASSWORD);
     await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
-    const downloadArchive = await screen.findByRole("button", { name: "Download PKCS #12" });
-    expect(identity.exportPkcs12).toHaveBeenCalledWith(testPassword, expect.any(AbortSignal));
+    const downloadArchive = await screen.findByRole("button", { name: "Download ZIP" });
+    expect(identity.exportPkcs12).toHaveBeenCalledWith(PKCS12_PASSWORD, expect.any(AbortSignal));
     expect(download).not.toHaveBeenCalled();
     expect(screen.queryByLabelText(/^New archive password/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
     await user.click(downloadArchive);
-    expect(download).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "application/x-pkcs12" }),
-      "new-cert-user.p12",
-    );
+    expect(download).toHaveBeenCalledOnce();
+    const [blob, name] = download.mock.calls[0];
+    expect(blob.type).toBe("application/zip");
+    expect(name).toBe("aux-identity.zip");
+    const zip = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    const entries = unzipSync(new Uint8Array(zip));
+    expect(Object.keys(entries)).toEqual(["aux-identity.p12"]);
+    const p12 = entries["aux-identity.p12"];
+    expect(p12).toEqual(archive);
+    await expect(extractPkcs12KeyPair(p12, "wrong-password")).rejects.toThrow(/password/i);
+    await expect(extractPkcs12KeyPair(p12, PKCS12_PASSWORD)).resolves.toHaveProperty("privateKey");
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use certificate" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Use certificate" }));
     expect(await screen.findByLabelText("User certificate or PKCS #12 file name")).toHaveValue(
-      "new-cert-user-certificate.pem",
+      "aux-certificate.pem",
     );
     expect(createUser).not.toHaveBeenCalled();
     expect(setUser).not.toHaveBeenCalled();
@@ -892,7 +909,7 @@ describe("Users", () => {
       expect(generate).toHaveBeenCalledWith("bob");
       await user.type(await screen.findByLabelText(/^New archive password/), testPassword);
       await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
-      await user.click(await screen.findByRole("button", { name: "Download PKCS #12" }));
+      await user.click(await screen.findByRole("button", { name: "Download ZIP" }));
       await act(async () => settleAlice());
       await user.click(screen.getByRole("button", { name: "Use certificate" }));
       expect(screen.queryByText(/stale Alice lookup/)).not.toBeInTheDocument();
