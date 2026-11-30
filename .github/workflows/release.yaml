@@ -75,7 +75,7 @@ jobs:
           sha256sum "$artifact" > "$artifact.sha256"
 
       - name: Stage release bundles and optional notes
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundles
           if-no-files-found: error
@@ -120,7 +120,7 @@ jobs:
           printf 'filename=%s\n' "$filename" >> "$GITHUB_OUTPUT"
 
       - name: Stage source RPM
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: release-srpm
           if-no-files-found: error
