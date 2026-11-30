@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   Button,
-  Checkbox,
   DescriptionList,
   DescriptionListDescription,
   DescriptionListGroup,
@@ -47,7 +46,6 @@ export function UserCertificateGenerator({
   const [prepared, setPrepared] = React.useState<Blob | null>(null);
   const [downloadedCertificate, setDownloadedCertificate] = React.useState(false);
   const [downloadedKey, setDownloadedKey] = React.useState(false);
-  const [confirmedSaved, setConfirmedSaved] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const operation = React.useRef<AbortController>();
@@ -89,7 +87,6 @@ export function UserCertificateGenerator({
     setFormat(next);
     setDownloadedCertificate(false);
     setDownloadedKey(false);
-    setConfirmedSaved(false);
     setPassword("");
     setPrepared(null);
     setError(null);
@@ -101,20 +98,36 @@ export function UserCertificateGenerator({
       .replace(/^[-_]+|[-_]+$/g, "") || "vpn-user";
   const certificateName = `${basename}-certificate.pem`;
   const downloadsStarted = downloadedCertificate && downloadedKey;
-  const prepare = () => {
+  const prepareArchive = () => {
     if (!identity) return;
     void run(
       async (signal) =>
-        format === "pkcs12"
-          ? new Blob([new Uint8Array(await identity.exportPkcs12(password, signal))], {
-              type: "application/x-pkcs12",
-            })
-          : new Blob([await identity.exportUnencryptedPrivateKeyPem()], {
-              type: "application/x-pem-file",
-            }),
+        new Blob([new Uint8Array(await identity.exportPkcs12(password, signal))], {
+          type: "application/x-pkcs12",
+        }),
       (blob) => {
         setPrepared(blob);
         setPassword("");
+      },
+    );
+  };
+  const downloadPrivateKey = () => {
+    if (!identity) return;
+    const download = (blob: Blob) => {
+      downloadBlob(blob, `${basename}-private-key.pem`);
+      setDownloadedKey(true);
+      setPrepared(null);
+    };
+    if (prepared) return download(prepared);
+    void run(
+      async () =>
+        new Blob([await identity.exportUnencryptedPrivateKeyPem()], {
+          type: "application/x-pem-file",
+        }),
+      (blob) => {
+        // A slow export can outlive Safari's transient user activation.
+        if (navigator.userActivation?.isActive === false) setPrepared(blob);
+        else download(blob);
       },
     );
   };
@@ -136,7 +149,7 @@ export function UserCertificateGenerator({
             event.preventDefault();
             if (!identity && commonName.trim())
               void run(() => generateClientCertificate(commonName), setIdentity);
-            else if (!prepared && format === "pkcs12" && password.trim()) prepare();
+            else if (!prepared && format === "pkcs12" && password.trim()) prepareArchive();
           }}
         >
           {identity ? (
@@ -220,51 +233,58 @@ export function UserCertificateGenerator({
                     Download certificate
                   </Button>
                 )}
-                {prepared ? (
+                {format === "pem" ? (
                   <Button
                     ref={preparedDownload}
-                    aria-describedby={format === "pem" ? `${id}-pem-warning` : undefined}
+                    aria-describedby={`${id}-pem-warning`}
+                    variant="secondary"
+                    icon={<DownloadIcon />}
+                    isLoading={busy}
+                    isAriaDisabled={busy}
+                    onClick={downloadPrivateKey}
+                  >
+                    Download private key
+                  </Button>
+                ) : prepared ? (
+                  <Button
+                    ref={preparedDownload}
                     variant="secondary"
                     icon={<DownloadIcon />}
                     onClick={() => {
-                      downloadBlob(
-                        prepared,
-                        format === "pkcs12" ? `${basename}.p12` : `${basename}-private-key.pem`,
-                      );
-                      if (format === "pkcs12") setDownloadedCertificate(true);
+                      downloadBlob(prepared, `${basename}.p12`);
+                      setDownloadedCertificate(true);
                       setDownloadedKey(true);
                     }}
                   >
-                    {format === "pkcs12" ? "Download PKCS #12" : "Download private key"}
+                    Download PKCS #12
                   </Button>
                 ) : (
                   <Button
                     variant="secondary"
-                    onClick={prepare}
+                    onClick={prepareArchive}
                     isLoading={busy}
-                    isDisabled={busy || (format === "pkcs12" && !password.trim())}
+                    isDisabled={busy || !password.trim()}
                   >
-                    {format === "pkcs12" ? "Prepare PKCS #12" : "Prepare private key"}
+                    Prepare PKCS #12
                   </Button>
                 )}
               </Flex>
-              {downloadsStarted ? (
-                <Checkbox
-                  id={`${id}-saved`}
-                  label={
-                    format === "pkcs12"
-                      ? "I saved the PKCS #12 archive."
-                      : "I saved both PEM files."
-                  }
-                  isChecked={confirmedSaved}
-                  onChange={(_event, checked) => setConfirmedSaved(checked)}
-                />
-              ) : (
-                <HelperText>
+              {format === "pem" && prepared ? (
+                <HelperText aria-live="polite">
                   <HelperTextItem>
-                    Download the identity before using its certificate.
+                    Key file ready. Select Download private key again.
                   </HelperTextItem>
                 </HelperText>
+              ) : (
+                !downloadsStarted && (
+                  <HelperText>
+                    <HelperTextItem>
+                      {format === "pkcs12"
+                        ? "Download the archive to use this certificate."
+                        : "Download both PEM files to use this certificate."}
+                    </HelperTextItem>
+                  </HelperText>
+                )
               )}
             </>
           ) : (
@@ -284,7 +304,7 @@ export function UserCertificateGenerator({
       <ModalFooter>
         {identity ? (
           <Button
-            isDisabled={!confirmedSaved || busy}
+            isDisabled={!downloadsStarted || busy}
             onClick={() => onUse(identity.certificateDer, certificateName)}
           >
             Use certificate

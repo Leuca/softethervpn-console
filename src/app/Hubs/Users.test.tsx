@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Users } from "./Users";
+import { UserCertificateGenerator } from "./UserCertificateGenerator";
 import { api } from "@app/utils/vpnrpc_settings";
 import { downloadBlob } from "@app/utils/blob_utils";
 import { generateClientCertificate, importPkcs12Certificate } from "@app/utils/clientCertificate";
@@ -717,13 +718,14 @@ describe("Users", () => {
     expect(identity.exportPkcs12).toHaveBeenCalledWith(testPassword, expect.any(AbortSignal));
     expect(download).not.toHaveBeenCalled();
     expect(screen.queryByLabelText(/^New archive password/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
     await user.click(downloadArchive);
     expect(download).toHaveBeenCalledWith(
       expect.objectContaining({ type: "application/x-pkcs12" }),
       "new-cert-user.p12",
     );
-    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
-    await user.click(screen.getByRole("checkbox", { name: "I saved the PKCS #12 archive." }));
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Use certificate" }));
     expect(await screen.findByLabelText("User certificate or PKCS #12 file name")).toHaveValue(
       "new-cert-user-certificate.pem",
@@ -753,27 +755,109 @@ describe("Users", () => {
     await user.click(screen.getByRole("button", { name: "Download certificate" }));
     expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
     expect(identity.exportUnencryptedPrivateKeyPem).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Prepare private key" }));
-    const downloadKey = await screen.findByRole("button", { name: "Download private key" });
+    const downloadKey = screen.getByRole("button", { name: "Download private key" });
     expect(downloadKey).toHaveAccessibleDescription("The PEM private key is not encrypted.");
+    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
     await user.click(downloadKey);
+    expect(identity.exportUnencryptedPrivateKeyPem).toHaveBeenCalledOnce();
     expect(download.mock.calls.map((call) => call[1])).toEqual([
       "alice-certificate.pem",
       "alice-private-key.pem",
     ]);
-    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
-    const confirmed = screen.getByRole("checkbox", { name: "I saved both PEM files." });
-    await user.click(confirmed);
     expect(screen.getByRole("button", { name: "Use certificate" })).toBeEnabled();
-    await user.click(confirmed);
-    expect(screen.getByRole("button", { name: "Use certificate" })).toBeDisabled();
-    await user.click(confirmed);
     await user.click(screen.getByRole("button", { name: "Use certificate" }));
     expect(setUser).not.toHaveBeenCalled();
     await user.click(await screen.findByRole("button", { name: "Save" }));
     expect(setUser).toHaveBeenCalledOnce();
     expectOnlyPublicCertificate(setUser.mock.calls[0][0]);
   });
+
+  it("keeps focus for an Enter retry after PEM export fails and still requires both downloads", async () => {
+    secureBrowser();
+    const identity = testIdentity();
+    let fail!: (reason: Error) => void;
+    identity.exportUnencryptedPrivateKeyPem.mockReturnValueOnce(
+      new Promise<string>((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    generate.mockResolvedValueOnce(identity);
+    enumUser.mockResolvedValue({ UserList: [alice] });
+    const user = userEvent.setup();
+    render(<Users hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: "New user" }));
+    await user.type(screen.getByLabelText("User name"), "bob");
+    await user.selectOptions(screen.getByLabelText("Authentication method"), "2");
+    await user.click(screen.getByRole("button", { name: "Generate certificate" }));
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await user.click(await screen.findByRole("button", { name: "PEM" }));
+    const use = screen.getByRole("button", { name: "Use certificate" });
+    const key = screen.getByRole("button", { name: "Download private key" });
+    key.focus();
+    await user.keyboard("{Enter}");
+    expect(key).not.toBeDisabled();
+    expect(key).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(identity.exportUnencryptedPrivateKeyPem).toHaveBeenCalledOnce();
+    await act(async () => fail(new Error("Key export failed")));
+    expect(await screen.findByText("Key export failed")).toBeVisible();
+    expect(download).not.toHaveBeenCalled();
+    expect(use).toBeDisabled();
+    expect(key).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(identity.exportUnencryptedPrivateKeyPem).toHaveBeenCalledTimes(2);
+    expect(download).toHaveBeenCalledOnce();
+    expect(download).toHaveBeenCalledWith(expect.any(Blob), "bob-private-key.pem");
+    expect(use).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Download certificate" }));
+    expect(use).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "PKCS #12" }));
+    expect(use).toBeDisabled();
+    expect(createUser).not.toHaveBeenCalled();
+    expect(setUser).not.toHaveBeenCalled();
+  });
+
+  it.each(["dismissed", "activation expired"])(
+    "handles a pending PEM export: %s",
+    async (outcome) => {
+      const identity = testIdentity();
+      let finish!: (pem: string) => void;
+      identity.exportUnencryptedPrivateKeyPem.mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      generate.mockResolvedValueOnce(identity);
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <UserCertificateGenerator userName="bob" onClose={vi.fn()} onUse={vi.fn()} />,
+      );
+      await user.click(screen.getByRole("button", { name: "Generate" }));
+      await user.click(await screen.findByRole("button", { name: "PEM" }));
+      await user.click(screen.getByRole("button", { name: "Download certificate" }));
+      const key = screen.getByRole("button", { name: "Download private key" });
+      const use = screen.getByRole("button", { name: "Use certificate" });
+      await user.click(key);
+      expect(key).toHaveAttribute("aria-disabled", "true");
+      expect(use).toBeDisabled();
+      if (outcome === "dismissed") unmount();
+      else
+        vi.stubGlobal(
+          "navigator",
+          Object.create(navigator, { userActivation: { value: { isActive: false } } }),
+        );
+      await act(async () => finish(testPrivateKey));
+      expect(download).toHaveBeenCalledTimes(1); // Only the public certificate.
+      if (outcome === "activation expired") {
+        expect(screen.getByText(/key file ready/i)).toBeVisible();
+        expect(use).toBeDisabled();
+        await user.click(key);
+        expect(download).toHaveBeenLastCalledWith(expect.any(Blob), "bob-private-key.pem");
+        expect(identity.exportUnencryptedPrivateKeyPem).toHaveBeenCalledOnce();
+        expect(use).toBeEnabled();
+      }
+    },
+  );
 
   it.each(["succeeds", "fails"])(
     "saves Bob's generated certificate only to Bob after Alice's superseded GetUser %s",
@@ -806,7 +890,6 @@ describe("Users", () => {
       await user.type(await screen.findByLabelText(/^New archive password/), testPassword);
       await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
       await user.click(await screen.findByRole("button", { name: "Download PKCS #12" }));
-      await user.click(screen.getByRole("checkbox", { name: "I saved the PKCS #12 archive." }));
       await act(async () => settleAlice());
       await user.click(screen.getByRole("button", { name: "Use certificate" }));
       expect(screen.queryByText(/stale Alice lookup/)).not.toBeInTheDocument();
