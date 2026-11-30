@@ -139,13 +139,13 @@ jobs:
       contents: write
     steps:
       - name: Download release bundles and notes
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-bundles
           path: ${{ runner.temp }}/release-bundles
 
       - name: Download source RPM
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-srpm
           path: ${{ runner.temp }}/release-srpm
