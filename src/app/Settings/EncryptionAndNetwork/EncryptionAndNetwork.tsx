@@ -1,4 +1,5 @@
 import * as React from "react";
+import { fromEvent } from "file-selector";
 import { useEditorDismiss } from "@app/managed/pendingDrafts";
 import { usePendingDraft, useDraftState } from "@app/managed/pendingDrafts";
 import {
@@ -146,6 +147,67 @@ const AdminPasswordCard: React.FunctionComponent = () => {
 
 // --- Server SSL certificate -------------------------------------------------
 
+function useImportFile() {
+  const [file, setFile] = React.useState<File | null>(null);
+  const [bytes, setBytes] = React.useState<Uint8Array | null>(null);
+  const revision = React.useRef(0);
+  const selection = React.useRef<object>();
+  React.useEffect(
+    () => () => {
+      revision.current++;
+      selection.current = undefined;
+    },
+    [],
+  );
+  const clear = () => {
+    revision.current++;
+    selection.current = undefined;
+    setFile(null);
+    setBytes(null);
+  };
+  const handlers = (
+    onStart: () => void,
+    onError: () => void,
+    onRejected: () => void,
+  ): NonNullable<React.ComponentProps<typeof FileUpload>["dropzoneProps"]> => ({
+    useFsAccessApi: false,
+    getFilesFromEvent: (event) => {
+      if ("type" in event && (event.type === "change" || event.type === "drop")) {
+        clear();
+        selection.current = event;
+        onStart();
+        return fromEvent(event).catch(() => {
+          if (selection.current === event) {
+            selection.current = undefined;
+            onError();
+          }
+          return [];
+        });
+      }
+      return fromEvent(event);
+    },
+    onDrop: (accepted, rejected, event) => {
+      if (selection.current !== event) return;
+      selection.current = undefined;
+      if (!accepted[0]) {
+        if (rejected.length) onRejected();
+        return;
+      }
+      const version = revision.current;
+      setFile(accepted[0]);
+      readFileBytes(accepted[0]).then(
+        (result) => {
+          if (revision.current === version) setBytes(result);
+        },
+        () => {
+          if (revision.current === version) onError();
+        },
+      );
+    },
+  });
+  return { file, bytes, revision, clear, handlers };
+}
+
 const ServerCertCard: React.FunctionComponent = () => {
   const [cert, setCert] = React.useState<Uint8Array | string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -164,12 +226,9 @@ const ServerCertCard: React.FunctionComponent = () => {
     if (confirmingRegen) regenBack.current?.focus();
   }, [confirmingRegen]);
 
-  const [certFile, setCertFile] = React.useState("");
-  const [keyFile, setKeyFile] = React.useState("");
-  const certBytes = React.useRef<Uint8Array | null>(null);
-  const keyBytes = React.useRef<Uint8Array | null>(null);
-  const [certificateIsPkcs12, setCertificateIsPkcs12] = React.useState(false);
-  const [pkcs12Bytes, setPkcs12Bytes] = React.useState<Uint8Array | null>(null);
+  const certInput = useImportFile();
+  const keyInput = useImportFile();
+  const certificateIsPkcs12 = !!certInput.file && isPkcs12File(certInput.file);
   const [pkcs12Password, setPkcs12Password] = React.useState("");
   const [importing, setImporting] = React.useState(false);
 
@@ -205,32 +264,26 @@ const ServerCertCard: React.FunctionComponent = () => {
       .finally(() => setRegenerating(false));
   };
 
-  usePendingDraft(() => !!(certFile || keyFile || pkcs12Password));
+  usePendingDraft(() => !!(certInput.file || keyInput.file || pkcs12Password));
 
   const clearImport = () => {
-    setCertFile("");
-    setKeyFile("");
-    certBytes.current = null;
-    keyBytes.current = null;
-    setCertificateIsPkcs12(false);
-    setPkcs12Bytes(null);
+    certInput.clear();
+    keyInput.clear();
     setPkcs12Password("");
   };
 
   const importCert = async () => {
-    if (!certificateIsPkcs12 && (!certBytes.current || !keyBytes.current)) {
-      return;
-    }
-    if (certificateIsPkcs12 && !pkcs12Bytes) {
-      return;
-    }
-
+    const { bytes: certificate } = certInput;
+    const { bytes: privateKey } = keyInput;
+    if (importing || !certificate || (!certificateIsPkcs12 && !privateKey)) return;
+    const version = certInput.revision.current;
     setImporting(true);
     setError(null);
     try {
       const keyPair = certificateIsPkcs12
-        ? await extractPkcs12KeyPair(pkcs12Bytes!, pkcs12Password)
-        : { certificate: certBytes.current!, privateKey: keyBytes.current! };
+        ? await extractPkcs12KeyPair(certificate, pkcs12Password)
+        : { certificate, privateKey: privateKey! };
+      if (certInput.revision.current !== version) return;
       await api.SetServerCert(
         new VPN.VpnRpcKeyPair({
           Cert_bin: keyPair.certificate,
@@ -301,37 +354,27 @@ const ServerCertCard: React.FunctionComponent = () => {
                 <FormGroup label="Certificate or PKCS #12 archive" fieldId="cert-file">
                   <FileUpload
                     id="cert-file"
-                    type="dataURL"
-                    filename={certFile}
+                    filename={certInput.file?.name ?? ""}
                     filenamePlaceholder="Upload a certificate, .p12, or .pfx file"
                     browseButtonText="Upload"
                     hideDefaultPreview
-                    onFileInputChange={(_e, file) => {
-                      clearImport();
-                      setError(null);
-                      setCertFile(file.name);
-                      const archive = isPkcs12File(file);
-                      setCertificateIsPkcs12(archive);
-                      readFileBytes(file)
-                        .then((bytes) => {
-                          if (archive) {
-                            setPkcs12Bytes(bytes);
-                          } else {
-                            certBytes.current = bytes;
-                          }
-                        })
-                        .catch(() =>
-                          setError(
-                            archive
-                              ? "Could not read the PKCS #12 archive."
-                              : "Could not read the certificate file.",
-                          ),
-                        );
-                    }}
                     onClearClick={clearImport}
+                    isClearButtonDisabled={importing}
                     dropzoneProps={{
+                      ...certInput.handlers(
+                        () => {
+                          keyInput.clear();
+                          setPkcs12Password("");
+                          setError(null);
+                        },
+                        () => setError("Could not read the certificate or PKCS #12 file."),
+                        () => setError("Select one PEM or DER certificate, or a PKCS #12 archive."),
+                      ),
+                      disabled: importing,
                       accept: {
                         "application/x-x509-ca-cert": [".cer", ".crt", ".cert", ".pem"],
+                        "application/pkix-cert": [".der"],
+                        "application/pkcs12": [],
                         "application/x-pkcs12": [".p12", ".pfx"],
                       },
                     }}
@@ -343,20 +386,19 @@ const ServerCertCard: React.FunctionComponent = () => {
                     <FormGroup label="Private key" fieldId="key-file">
                       <FileUpload
                         id="key-file"
-                        type="dataURL"
-                        filename={keyFile}
+                        filename={keyInput.file?.name ?? ""}
                         filenamePlaceholder="Upload the matching private key"
                         browseButtonText="Upload"
                         hideDefaultPreview
-                        onFileInputChange={(_e, file) => {
-                          setKeyFile(file.name);
-                          readFileBytes(file)
-                            .then((b) => (keyBytes.current = b))
-                            .catch(() => setError("Could not read the private key file."));
-                        }}
-                        onClearClick={() => {
-                          setKeyFile("");
-                          keyBytes.current = null;
+                        onClearClick={keyInput.clear}
+                        isClearButtonDisabled={importing}
+                        dropzoneProps={{
+                          ...keyInput.handlers(
+                            () => setError(null),
+                            () => setError("Could not read the private key file."),
+                            () => setError("Select one private key file."),
+                          ),
+                          disabled: importing,
                         }}
                         filenameAriaLabel="Private key file name"
                       />
@@ -388,8 +430,7 @@ const ServerCertCard: React.FunctionComponent = () => {
                   variant="primary"
                   onClick={importCert}
                   isDisabled={
-                    importing ||
-                    (certificateIsPkcs12 ? pkcs12Bytes === null : certFile === "" || keyFile === "")
+                    importing || !certInput.bytes || (!certificateIsPkcs12 && !keyInput.bytes)
                   }
                   isLoading={importing}
                 >

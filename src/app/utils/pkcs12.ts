@@ -108,19 +108,51 @@ const readIdentity = async (bytes: Uint8Array, password: string) => {
   const keyBag = keyBags[0];
   const localKeyId = keyBag.attributes?.localKeyId?.[0] as string | undefined;
   const certBags = bags(forge.pki.oids.certBag).filter((bag) => bag.cert !== undefined);
-  const certBag = localKeyId
-    ? certBags.find((bag) => bag.attributes?.localKeyId?.includes(localKeyId))
-    : certBags.length === 1
-      ? certBags[0]
-      : undefined;
+  const candidates = localKeyId
+    ? certBags.filter((bag) => bag.attributes?.localKeyId?.includes(localKeyId))
+    : certBags;
+  const key = keyBag.key!;
+  const matches = candidates.filter(({ cert }) => {
+    const pub = cert?.publicKey;
+    return pub && "n" in pub && pub.n.equals(key.n) && pub.e.equals(key.e);
+  });
+  const certBag = matches.length === 1 ? matches[0] : undefined;
 
   if (!certBag?.cert) {
+    if (matches.length > 1)
+      throw new Pkcs12ImportError("The PKCS #12 archive contains multiple matching certificates.");
+    if (candidates.length)
+      throw new Pkcs12ImportError("The private key does not match the selected certificate.");
     throw new Pkcs12ImportError(
       "The PKCS #12 archive does not contain a certificate matching its private key.",
     );
   }
 
-  return { forge, cert: certBag.cert, key: keyBag.key! };
+  const pub = certBag.cert.publicKey;
+  const mismatch = new Pkcs12ImportError(
+    "The private key does not match the selected certificate.",
+  );
+  const { p, q, d, dP, dQ } = key;
+  const one = forge.jsbn.BigInteger.ONE;
+  // Forge signs with the CRT exponents, not d. Reject inconsistent components
+  // and avoid its repeated-addition CRT path for severely unbalanced factors.
+  if (
+    !("verify" in pub) ||
+    p.compareTo(one) <= 0 ||
+    q.compareTo(one) <= 0 ||
+    q.bitLength() > p.bitLength() + 8 ||
+    !p.multiply(q).equals(key.n) ||
+    !d.mod(p.subtract(one)).equals(dP) ||
+    !d.mod(q.subtract(one)).equals(dQ)
+  )
+    throw mismatch;
+  try {
+    const challenge = forge.md.sha256.create().update(forge.random.getBytesSync(32));
+    if (!pub.verify(challenge.digest().getBytes(), key.sign(challenge))) throw mismatch;
+  } catch {
+    throw mismatch;
+  }
+  return { forge, cert: certBag.cert, key };
 };
 
 export const extractPkcs12CertificateDer = async (bytes: Uint8Array, password: string) => {

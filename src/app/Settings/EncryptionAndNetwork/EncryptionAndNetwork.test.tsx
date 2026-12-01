@@ -1,11 +1,11 @@
 import * as React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import forge from "node-forge";
 import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
 import { EncryptionNetwork } from "./EncryptionAndNetwork";
 import { api } from "@app/utils/vpnrpc_settings";
-import { PKCS12_ARCHIVE, PKCS12_PASSWORD } from "@app/utils/pkcs12.fixture";
+import { CASCADE_PKCS12_ARCHIVE, PKCS12_ARCHIVE, PKCS12_PASSWORD } from "@app/utils/pkcs12.fixture";
 
 vi.mock("@app/utils/vpnrpc_settings", () => ({
   api: {
@@ -27,10 +27,8 @@ vi.mock("@app/utils/vpnrpc_settings", () => ({
 const m = (name: keyof typeof api) => api[name] as unknown as Mock;
 
 const card = (title: string) => screen.getByText(title).closest(".pf-v6-c-card") as HTMLElement;
-const pkcs12File = () =>
-  new File([PKCS12_ARCHIVE().buffer as ArrayBuffer], "server.p12", {
-    type: "application/x-pkcs12",
-  });
+const pkcs12File = (name = "server.p12", type = "application/x-pkcs12") =>
+  new File([PKCS12_ARCHIVE().buffer as ArrayBuffer], name, { type });
 
 const setup = () => {
   m("GetServerCert").mockResolvedValue({ Cert_bin: "" });
@@ -214,7 +212,167 @@ describe("EncryptionNetwork", () => {
     expect(m("RegenerateServerCert")).not.toHaveBeenCalled();
   });
 
-  it("decrypts and imports a PKCS #12 certificate in the browser", async () => {
+  it("sends only current file reads, including after a key replacement fails", async () => {
+    const reads = new Map<string, FileReader>();
+    const spy = vi.spyOn(FileReader.prototype, "readAsArrayBuffer").mockImplementation(function (
+      this: FileReader,
+      file: Blob,
+    ) {
+      reads.set((file as File).name, this);
+    });
+    const finish = async (name: string, value?: number) => {
+      const reader = reads.get(name)!;
+      await act(async () => {
+        if (value !== undefined)
+          Object.defineProperty(reader, "result", { value: Uint8Array.of(value).buffer });
+        reader.dispatchEvent(new Event(value === undefined ? "error" : "load"));
+      });
+    };
+    try {
+      m("SetServerCert").mockResolvedValue({});
+      const user = userEvent.setup();
+      render(<EncryptionNetwork />);
+      const c = card("Server SSL certificate");
+      await within(c).findByLabelText("Certificate or PKCS #12 file name");
+      const [cert, key] = Array.from(c.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      const submit = within(c).getByRole("button", { name: "Import certificate" });
+      const upload = (input: HTMLInputElement, name: string) =>
+        user.upload(input, new File(["test"], name));
+      await upload(cert, "old.pem");
+      await upload(cert, "current.pem");
+      await finish("current.pem", 1);
+      await finish("old.pem", 2);
+      await upload(key, "first.key");
+      await finish("first.key", 3);
+      expect(submit).toBeEnabled();
+      await upload(key, "broken.key");
+      expect(submit).toBeDisabled();
+      await finish("broken.key");
+      expect(submit).toBeDisabled();
+      await upload(key, "slow.key");
+      await upload(key, "current.key");
+      await finish("current.key", 4);
+      await finish("slow.key", 5);
+      expect(m("SetServerCert")).not.toHaveBeenCalled();
+      await user.click(submit);
+      expect(m("SetServerCert")).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          Cert_bin: Uint8Array.of(1),
+          Key_bin: Uint8Array.of(4),
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["server.der", "application/octet-stream"],
+    ["certificate", "application/pkix-cert"],
+  ])("reports rejected files and accepts DER by extension or MIME: %s", async (name, type) => {
+    const pfx = forge.pkcs12.pkcs12FromAsn1(
+      forge.asn1.fromDer(Buffer.from(CASCADE_PKCS12_ARCHIVE()).toString("binary")),
+      false,
+      PKCS12_PASSWORD,
+    );
+    const { certBag, pkcs8ShroudedKeyBag } = forge.pki.oids;
+    const cert = pfx.getBags({ bagType: certBag })[certBag]![0].cert!;
+    const key = pfx.getBags({ bagType: pkcs8ShroudedKeyBag })[pkcs8ShroudedKeyBag]![0].key!;
+    const der = Uint8Array.from(
+      forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes(),
+      (c) => c.charCodeAt(0),
+    );
+    const keyPem = forge.pki.privateKeyToPem(key);
+    const user = userEvent.setup({ applyAccept: false });
+    m("SetServerCert").mockResolvedValue({});
+    render(<EncryptionNetwork />);
+    const c = card("Server SSL certificate");
+    await within(c).findByLabelText("Certificate or PKCS #12 file name");
+    const [certInput, keyInput] = Array.from(
+      c.querySelectorAll<HTMLInputElement>('input[type="file"]'),
+    );
+    await user.upload(
+      certInput,
+      new File(["not a certificate"], "wrong.txt", { type: "text/plain" }),
+    );
+    expect(await within(c).findByText(/Select one PEM or DER certificate/)).toBeVisible();
+    const submit = within(c).getByRole("button", { name: "Import certificate" });
+    expect(submit).toBeDisabled();
+    expect(m("SetServerCert")).not.toHaveBeenCalled();
+    await user.upload(certInput, new File([der], name, { type }));
+    await user.upload(keyInput, new File([keyPem], "server.key"));
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    expect(m("SetServerCert")).toHaveBeenCalledTimes(1);
+    const sent = m("SetServerCert").mock.calls[0][0];
+    expect(Array.from(sent.Cert_bin)).toEqual(Array.from(der));
+    expect(new TextDecoder().decode(sent.Key_bin)).toBe(keyPem);
+  });
+
+  it.each([false, true])(
+    "handles a failed file handle read (superseded: %s)",
+    async (superseded) => {
+      vi.stubGlobal("isSecureContext", true);
+      try {
+        m("SetServerCert").mockResolvedValue({});
+        const user = userEvent.setup();
+        render(<EncryptionNetwork />);
+        const c = card("Server SSL certificate");
+        await within(c).findByLabelText("Certificate or PKCS #12 file name");
+        const input = c.querySelector<HTMLInputElement>('input[type="file"]')!;
+        const submit = within(c).getByRole("button", { name: "Import certificate" });
+        let fail!: () => void;
+        const getFile = vi.fn(
+          () =>
+            new Promise<File>((_resolve, reject) => {
+              fail = () => reject(new Error("File is no longer available"));
+            }),
+        );
+        fireEvent.drop(input.parentElement!, {
+          dataTransfer: {
+            types: ["Files"],
+            items: [
+              {
+                kind: "file",
+                type: "application/pkcs12",
+                getAsFileSystemHandle: async () => ({ getFile }),
+              },
+            ],
+          },
+        });
+        await waitFor(() => expect(getFile).toHaveBeenCalledOnce());
+        if (superseded) {
+          await user.upload(input, pkcs12File());
+          await user.type(
+            await within(c).findByLabelText("PKCS #12 archive password"),
+            PKCS12_PASSWORD,
+          );
+          await waitFor(() => expect(submit).toBeEnabled());
+        }
+        await act(async () => fail());
+        if (superseded) {
+          expect(
+            within(c).queryByText("Could not read the certificate or PKCS #12 file."),
+          ).not.toBeInTheDocument();
+          await user.click(submit);
+          await waitFor(() => expect(m("SetServerCert")).toHaveBeenCalledOnce());
+        } else {
+          expect(
+            within(c).getByText("Could not read the certificate or PKCS #12 file."),
+          ).toBeVisible();
+          expect(submit).toBeDisabled();
+          expect(m("SetServerCert")).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([
+    ["server.p12", "application/x-pkcs12"],
+    ["identity", "application/pkcs12"],
+  ])("decrypts and imports %s as a PKCS #12 archive", async (name, type) => {
     m("SetServerCert").mockResolvedValue({});
     const user = userEvent.setup();
     render(<EncryptionNetwork />);
@@ -222,7 +380,7 @@ describe("EncryptionNetwork", () => {
     const c = card("Server SSL certificate");
     await within(c).findByLabelText("Certificate or PKCS #12 file name");
     const fileInput = c.querySelector('input[type="file"]') as HTMLInputElement;
-    await user.upload(fileInput, pkcs12File());
+    await user.upload(fileInput, pkcs12File(name, type));
     await user.type(within(c).getByLabelText("PKCS #12 archive password"), PKCS12_PASSWORD);
 
     const importButton = within(c).getByRole("button", { name: "Import certificate" });
