@@ -32,6 +32,7 @@ import {
 } from "@patternfly/react-core";
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { api } from "@app/utils/vpnrpc_settings";
+import { readServerPublicCertificate } from "@app/utils/serverCertificate";
 import { extractPkcs12KeyPair, isPkcs12File } from "@app/utils/pkcs12";
 import { AppPage } from "@app/components/AppPage";
 import { CertificateModal } from "@app/CertificateViewer/CertificateViewer";
@@ -210,6 +211,7 @@ function useImportFile() {
 
 const ServerCertCard: React.FunctionComponent = () => {
   const [cert, setCert] = React.useState<Uint8Array | string | null>(null);
+  const [viewerError, setViewerError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [viewOpen, setViewOpen] = React.useState(false);
@@ -233,14 +235,16 @@ const ServerCertCard: React.FunctionComponent = () => {
   const [importing, setImporting] = React.useState(false);
 
   const load = React.useCallback(() => {
-    setError(null);
-    api
-      .GetServerCert()
-      .then((r) => {
-        setCert(r.Cert_bin ?? null);
-        setLoaded(true);
+    readServerPublicCertificate()
+      .then((certificate) => {
+        setCert(certificate);
+        setViewerError(null);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        setCert(null);
+        setViewerError(String(e));
+      })
+      .finally(() => setLoaded(true));
   }, []);
 
   React.useEffect(() => {
@@ -306,6 +310,11 @@ const ServerCertCard: React.FunctionComponent = () => {
     <Card isFullHeight>
       <CardTitle>Server SSL certificate</CardTitle>
       <CardBody>
+        {viewerError !== null && (
+          <Alert variant="warning" title="Public certificate unavailable" isInline>
+            {viewerError}
+          </Alert>
+        )}
         {error && (
           <Alert
             variant="danger"

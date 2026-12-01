@@ -36,6 +36,7 @@ import {
 import { OutlinedQuestionCircleIcon } from "@patternfly/react-icons";
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { api } from "@app/utils/vpnrpc_settings";
+import { readServerPublicCertificate } from "@app/utils/serverCertificate";
 import { useServer } from "@app/ServerContext";
 import { AppPage } from "@app/components/AppPage";
 import { binToBytes } from "@app/utils/blob_utils";
@@ -95,10 +96,9 @@ const DdnsSection: React.FunctionComponent = () => {
     if (!fqdn) {
       return;
     }
-    api
-      .GetServerCert()
-      .then((response) => {
-        const bytes = binToBytes(response.Cert_bin);
+    readServerPublicCertificate()
+      .then((certificate) => {
+        const bytes = binToBytes(certificate);
         if (!bytes) {
           return;
         }

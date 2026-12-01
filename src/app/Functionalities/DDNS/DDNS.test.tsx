@@ -14,6 +14,7 @@ vi.mock("@app/utils/vpnrpc_settings", () => ({
     GetDDnsInternetSettng: vi.fn(),
     SetDDnsInternetSettng: vi.fn(),
     GetServerCert: vi.fn(),
+    CallAsync: vi.fn(),
     RegenerateServerCert: vi.fn(),
   },
 }));
@@ -27,7 +28,7 @@ const getStatus = api.GetDDnsClientStatus as unknown as Mock;
 const changeHostname = api.ChangeDDnsClientHostname as unknown as Mock;
 const getProxy = api.GetDDnsInternetSettng as unknown as Mock;
 const setProxy = api.SetDDnsInternetSettng as unknown as Mock;
-const getServerCert = api.GetServerCert as unknown as Mock;
+const getServerCert = api.CallAsync as unknown as Mock;
 const regenerateServerCert = api.RegenerateServerCert as unknown as Mock;
 
 // The fixture cert has CN=test.example.com and is self-signed.
@@ -154,6 +155,8 @@ describe("DynDNS", () => {
 
     // CN (test.example.com) != new FQDN (newname.softether.net) -> prompt
     expect(await screen.findByText("Update the server certificate?")).toBeInTheDocument();
+    expect(getServerCert).toHaveBeenCalledWith("GetServerPublicCert", {});
+    expect(api.GetServerCert).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Regenerate certificate" }));
 
     await waitFor(() => expect(regenerateServerCert).toHaveBeenCalledTimes(1));

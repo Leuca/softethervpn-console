@@ -11,6 +11,7 @@ vi.mock("@app/utils/vpnrpc_settings", () => ({
   api: {
     SetServerPassword: vi.fn(),
     GetServerCert: vi.fn(),
+    CallAsync: vi.fn(),
     SetServerCert: vi.fn(),
     RegenerateServerCert: vi.fn(),
     GetServerCipher: vi.fn(),
@@ -31,7 +32,7 @@ const pkcs12File = (name = "server.p12", type = "application/x-pkcs12") =>
   new File([PKCS12_ARCHIVE().buffer as ArrayBuffer], name, { type });
 
 const setup = () => {
-  m("GetServerCert").mockResolvedValue({ Cert_bin: "" });
+  m("CallAsync").mockResolvedValue({ Cert_bin: "" });
   m("GetServerCipher").mockResolvedValue({ String_str: "AES256-GCM-SHA384" });
   m("GetKeep").mockResolvedValue({
     UseKeepConnect_bool: false,
@@ -51,6 +52,36 @@ describe("EncryptionNetwork", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setup();
+  });
+
+  it("keeps replacement available without requesting a key pair on older servers", async () => {
+    m("CallAsync")
+      .mockRejectedValueOnce(new Error("Not supported"))
+      .mockRejectedValueOnce(new Error("Viewer refresh unavailable"));
+    m("RegenerateServerCert")
+      .mockRejectedValueOnce(new Error("Permission denied"))
+      .mockResolvedValue({});
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+    expect(await screen.findByText(/Public certificate unavailable/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "View current certificate" })).toBeDisabled();
+    const replace = async () => {
+      await user.click(screen.getByRole("button", { name: "Regenerate self-signed certificate" }));
+      await user.type(screen.getByLabelText("Common name"), "vpn.example.com");
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      await user.click(screen.getByRole("button", { name: "Replace certificate" }));
+    };
+    await replace();
+    expect(await screen.findByText(/Permission denied/)).toBeVisible();
+    expect(screen.getByText(/Public certificate unavailable/)).toBeVisible();
+    await replace();
+    expect(await screen.findByText(/Viewer refresh unavailable/)).toBeVisible();
+    expect(screen.getByText(/Public certificate unavailable/)).toBeVisible();
+    expect(screen.queryByText(/Certificate operation failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Permission denied/)).not.toBeInTheDocument();
+    expect(api.RegenerateServerCert).toHaveBeenCalledTimes(2);
+    expect(api.CallAsync).toHaveBeenCalledWith("GetServerPublicCert", {});
+    expect(api.GetServerCert).not.toHaveBeenCalled();
   });
 
   it("changes the administrator password once the confirmation matches", async () => {
@@ -374,6 +405,9 @@ describe("EncryptionNetwork", () => {
     ["identity", "application/pkcs12"],
   ])("decrypts and imports %s as a PKCS #12 archive", async (name, type) => {
     m("SetServerCert").mockResolvedValue({});
+    m("CallAsync")
+      .mockResolvedValueOnce({ Cert_bin: "" })
+      .mockRejectedValueOnce(new Error("Not supported"));
     const user = userEvent.setup();
     render(<EncryptionNetwork />);
 
@@ -396,5 +430,7 @@ describe("EncryptionNetwork", () => {
     ).not.toThrow();
     expect(JSON.stringify(sent)).not.toContain(PKCS12_PASSWORD);
     expect(within(c).queryByLabelText("PKCS #12 archive password")).not.toBeInTheDocument();
+    expect(await within(c).findByText(/Public certificate unavailable/)).toBeVisible();
+    expect(within(c).queryByText(/Certificate operation failed/)).not.toBeInTheDocument();
   });
 });

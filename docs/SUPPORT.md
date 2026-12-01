@@ -21,6 +21,12 @@ On either server, editing or toggling one rule replaces the whole list. If hub
 options would clear username filters or packet simulation settings on other
 rules, the console lists those changes and asks for confirmation before saving.
 
+Viewing the server certificate and checking its common name after a DDNS rename
+require the native `GetServerPublicCert` RPC in both modes. On stock servers
+without this method the viewer is unavailable and DDNS skips the optional
+regeneration prompt. Manual certificate import and regeneration remain available.
+The console does not fall back to `GetServerCert`, which can return a private key.
+
 The upstream `5.2.5188` tag, source defaults, and published Windows binaries
 retain the embedded Build 5187 number. Build 5187 is therefore the Developer
 baseline tested for 1.0; a locally relabelled build is not required.

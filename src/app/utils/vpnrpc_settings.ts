@@ -43,7 +43,10 @@ export const api = new Proxy(client, {
       return value;
     }
 
-    return (...args: unknown[]) =>
-      retryTransientLoadFailure(String(property), () => value.apply(target, args));
+    return (...args: unknown[]) => {
+      const method =
+        property === "CallAsync" && typeof args[0] === "string" ? args[0] : String(property);
+      return retryTransientLoadFailure(method, () => value.apply(target, args));
+    };
   },
 }) as VPN.VpnServerRpc;
