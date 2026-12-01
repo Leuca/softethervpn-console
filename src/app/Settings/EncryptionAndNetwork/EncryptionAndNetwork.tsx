@@ -152,9 +152,17 @@ const ServerCertCard: React.FunctionComponent = () => {
   const [loaded, setLoaded] = React.useState(false);
   const [viewOpen, setViewOpen] = React.useState(false);
 
-  const [regenOpen, setRegenOpen] = React.useState(false);
+  const [regenStep, setRegenStep] = React.useState<"edit" | "confirm" | null>(null);
   const [regenerating, setRegenerating] = React.useState(false);
   const [cn, setCn] = React.useState("");
+  const commonName = cn.trim();
+  const commonNameTooLong = Array.from(commonName).length > 64;
+  const validCommonName = commonName !== "" && !commonNameTooLong;
+  const confirmingRegen = regenStep === "confirm";
+  const regenBack = React.useRef<HTMLButtonElement>(null);
+  React.useLayoutEffect(() => {
+    if (confirmingRegen) regenBack.current?.focus();
+  }, [confirmingRegen]);
 
   const [certFile, setCertFile] = React.useState("");
   const [keyFile, setKeyFile] = React.useState("");
@@ -181,16 +189,17 @@ const ServerCertCard: React.FunctionComponent = () => {
   }, [load]);
 
   const regenerate = () => {
+    if (!confirmingRegen || regenerating || !validCommonName) return;
     setRegenerating(true);
     setError(null);
     api
-      .RegenerateServerCert(new VPN.VpnRpcTest({ StrValue_str: cn.trim() }))
+      .RegenerateServerCert(new VPN.VpnRpcTest({ StrValue_str: commonName }))
       .then(() => {
-        setRegenOpen(false);
+        setRegenStep(null);
         load();
       })
       .catch((e) => {
-        setRegenOpen(false);
+        setRegenStep(null);
         setError(String(e));
       })
       .finally(() => setRegenerating(false));
@@ -237,7 +246,8 @@ const ServerCertCard: React.FunctionComponent = () => {
     }
   };
 
-  const dismissRegen = useEditorDismiss(regenOpen, cn, () => setRegenOpen(false));
+  const dismissRegen = useEditorDismiss(regenStep !== null, cn, () => setRegenStep(null));
+  const backFromRegen = () => setRegenStep("edit");
 
   return (
     <Card isFullHeight>
@@ -278,7 +288,7 @@ const ServerCertCard: React.FunctionComponent = () => {
                   variant="secondary"
                   onClick={() => {
                     setCn("");
-                    setRegenOpen(true);
+                    setRegenStep("edit");
                   }}
                 >
                   Regenerate self-signed certificate
@@ -395,37 +405,86 @@ const ServerCertCard: React.FunctionComponent = () => {
 
       <Modal
         variant={ModalVariant.small}
-        isOpen={regenOpen}
-        onClose={() => !regenerating && dismissRegen()}
+        isOpen={regenStep !== null}
+        onClose={() => !regenerating && (confirmingRegen ? backFromRegen() : dismissRegen())}
+        elementToFocus="#regen-cn"
+        aria-labelledby="regen-title"
+        aria-describedby={confirmingRegen ? "regen-warning" : undefined}
       >
-        <ModalHeader title="Regenerate self-signed certificate" />
+        <ModalHeader
+          labelId="regen-title"
+          title={confirmingRegen ? "Replace certificate?" : "New self-signed certificate"}
+          titleIconVariant={confirmingRegen ? "warning" : undefined}
+        />
         <ModalBody>
-          <Content component="p">
-            A new self-signed certificate is generated with the common name (CN) you specify. Set
-            the CN to the hostname clients use to reach this server (important for SSTP).
-          </Content>
-          <Form>
-            <FormGroup label="Common name (CN)" fieldId="regen-cn">
-              <TextInput
-                id="regen-cn"
-                value={cn}
-                onChange={(_e, v) => setCn(v)}
-                aria-label="Common name"
-              />
-            </FormGroup>
-          </Form>
+          {confirmingRegen ? (
+            <Content id="regen-warning" component="p" style={{ overflowWrap: "anywhere" }}>
+              This immediately replaces the server certificate and private key with a new
+              self-signed certificate and key for <strong>{commonName}</strong>. Clients that pin or
+              trust the current certificate may be unable to reconnect until their trust settings
+              are updated.
+            </Content>
+          ) : (
+            <>
+              <Content component="p">
+                Use the hostname clients use to reach this server, especially for SSTP.
+              </Content>
+              <Form
+                id="regen-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (validCommonName) setRegenStep("confirm");
+                }}
+              >
+                <FormGroup label="Common name (CN)" fieldId="regen-cn">
+                  <TextInput
+                    id="regen-cn"
+                    value={cn}
+                    onChange={(_e, v) => setCn(v)}
+                    aria-label="Common name"
+                    validated={commonNameTooLong ? "error" : "default"}
+                    aria-describedby={commonNameTooLong ? "regen-cn-error" : undefined}
+                  />
+                  {commonNameTooLong && (
+                    <FormHelperText>
+                      <HelperText>
+                        <HelperTextItem id="regen-cn-error" variant="error">
+                          Use 64 characters or fewer.
+                        </HelperTextItem>
+                      </HelperText>
+                    </FormHelperText>
+                  )}
+                </FormGroup>
+              </Form>
+            </>
+          )}
         </ModalBody>
         <ModalFooter>
+          {confirmingRegen ? (
+            <Button
+              variant="danger"
+              onClick={(event) => {
+                // A double-click on Continue is not confirmation.
+                if (event.detail <= 1) regenerate();
+                else regenBack.current?.focus();
+              }}
+              isDisabled={regenerating}
+              isLoading={regenerating}
+            >
+              Replace certificate
+            </Button>
+          ) : (
+            <Button variant="primary" type="submit" form="regen-form" isDisabled={!validCommonName}>
+              Continue
+            </Button>
+          )}
           <Button
-            variant="primary"
-            onClick={regenerate}
-            isDisabled={cn.trim() === "" || regenerating}
-            isLoading={regenerating}
+            ref={regenBack}
+            variant="link"
+            onClick={confirmingRegen ? backFromRegen : dismissRegen}
+            isDisabled={regenerating}
           >
-            Regenerate
-          </Button>
-          <Button variant="link" onClick={dismissRegen} isDisabled={regenerating}>
-            Cancel
+            {confirmingRegen ? "Back" : "Cancel"}
           </Button>
         </ModalFooter>
       </Modal>

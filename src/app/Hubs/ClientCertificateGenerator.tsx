@@ -107,7 +107,8 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
       .replace(/^[-_]+|[-_]+$/g, "") || "vpn-user";
   const certificateName = `${basename}-certificate.pem`;
   const archiveBasename = `${basename}-identity`;
-  const downloadsStarted = downloadedCertificate && (props.cascade || downloadedKey);
+  const downloadsStarted =
+    downloadedCertificate && ((props.cascade && format === "pem") || downloadedKey);
   const prepareArchive = () => {
     if (!identity) return;
     void run(
@@ -115,7 +116,13 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
         const { zipSync } = await import("fflate");
         const archive = await identity.exportPkcs12(password, signal);
         signal.throwIfAborted();
-        const zip = zipSync({ [`${archiveBasename}.p12`]: archive }, { level: 0 });
+        const files = { [`${archiveBasename}.p12`]: archive };
+        if (props.cascade) {
+          files[certificateName] = new Uint8Array(
+            new TextEncoder().encode(identity.certificatePem),
+          );
+        }
+        const zip = zipSync(files, { level: 0 });
         return new Blob([new Uint8Array(zip)], { type: "application/zip" });
       },
       (blob) => {
@@ -159,8 +166,8 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
         {props.cascade && (
           <HelperText>
             <HelperTextItem>
-              Register only the public certificate on the destination. {props.saveAction} sends the
-              private key to the cascade host{" "}
+              Register only the public certificate{format === "pkcs12" ? " from the ZIP" : ""} on
+              the destination. {props.saveAction} sends the private key to the cascade host{" "}
               <strong style={{ overflowWrap: "anywhere" }}>{props.hostingServer}</strong>.
             </HelperTextItem>
           </HelperText>
@@ -240,7 +247,7 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
                 </HelperText>
               )}
               <Flex gap={{ default: "gapSm" }}>
-                {(format === "pem" || props.cascade) && (
+                {format === "pem" && (
                   <Button
                     variant="secondary"
                     icon={<DownloadIcon />}
@@ -274,7 +281,7 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
                     icon={<DownloadIcon />}
                     onClick={() => {
                       downloadBlob(prepared, `${archiveBasename}.zip`);
-                      if (!props.cascade) setDownloadedCertificate(true);
+                      setDownloadedCertificate(true);
                       setDownloadedKey(true);
                     }}
                   >
@@ -301,10 +308,10 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
                 !downloadsStarted && (
                   <HelperText>
                     <HelperTextItem>
-                      {props.cascade
-                        ? "Download the public certificate to use this identity."
-                        : format === "pkcs12"
-                          ? "Download the archive to use this certificate."
+                      {format === "pkcs12"
+                        ? "Download the ZIP to use this certificate."
+                        : props.cascade
+                          ? "Download the public certificate to use this identity."
                           : "Download both PEM files to use this certificate."}
                     </HelperTextItem>
                   </HelperText>

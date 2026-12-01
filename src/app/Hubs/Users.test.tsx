@@ -62,6 +62,15 @@ const secureBrowser = () => {
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("crypto", webcrypto);
 };
+const unzipBlob = async (blob: Blob) => {
+  const zip = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+  return unzipSync(new Uint8Array(zip));
+};
 const expectOnlyPublicCertificate = (payload: Record<string, unknown>) => {
   expect(payload.UserX_bin).toEqual(SELF_SIGNED_CERT_DER());
   const binaryFields = Object.keys(payload).filter((key) => key.endsWith("_bin"));
@@ -732,13 +741,7 @@ describe("Users", () => {
     const [blob, name] = download.mock.calls[0];
     expect(blob.type).toBe("application/zip");
     expect(name).toBe("aux-identity.zip");
-    const zip = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsArrayBuffer(blob);
-    });
-    const entries = unzipSync(new Uint8Array(zip));
+    const entries = await unzipBlob(blob);
     expect(Object.keys(entries)).toEqual(["aux-identity.p12"]);
     const p12 = entries["aux-identity.p12"];
     expect(p12).toEqual(archive);
@@ -755,6 +758,58 @@ describe("Users", () => {
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(createUser).toHaveBeenCalledOnce();
     expectOnlyPublicCertificate(createUser.mock.calls[0][0]);
+  });
+
+  it("stages the cascade identity after downloading only the ZIP", async () => {
+    const privateDer = new Uint8Array([1, 2, 3]);
+    const identity = {
+      ...testIdentity(),
+      exportPrivateKeyDer: vi.fn().mockResolvedValue(privateDer),
+    };
+    generate.mockResolvedValueOnce(identity);
+    const onUse = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ClientCertificateGenerator
+        cascade
+        userName="branch"
+        hostingServer="vpn.example.com"
+        saveAction="Create"
+        onClose={vi.fn()}
+        onUse={onUse}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await user.click(await screen.findByRole("button", { name: "PKCS #12" }));
+    expect(screen.queryByRole("button", { name: "Download certificate" })).not.toBeInTheDocument();
+    const useCertificate = screen.getByRole("button", { name: "Use certificate" });
+    expect(useCertificate).toBeDisabled();
+    await user.type(screen.getByLabelText(/^New archive password/), testPassword);
+    await user.click(screen.getByRole("button", { name: "Prepare PKCS #12" }));
+    const zip = await screen.findByRole("button", { name: "Download ZIP" });
+    expect(useCertificate).toBeDisabled();
+    await user.click(zip);
+
+    expect(download).toHaveBeenCalledOnce();
+    const [blob, name] = download.mock.calls[0];
+    expect(name).toBe("branch-identity.zip");
+    const entries = await unzipBlob(blob);
+    expect(Object.keys(entries).sort()).toEqual(["branch-certificate.pem", "branch-identity.p12"]);
+    expect(entries["branch-identity.p12"]).toEqual(new Uint8Array([9, 8, 7, 6]));
+    expect(new TextDecoder().decode(entries["branch-certificate.pem"])).toBe(
+      identity.certificatePem,
+    );
+    expect(identity.exportPrivateKeyDer).not.toHaveBeenCalled();
+    expect(onUse).not.toHaveBeenCalled();
+    expect(useCertificate).toBeEnabled();
+    await user.click(useCertificate);
+    await waitFor(() =>
+      expect(onUse).toHaveBeenCalledExactlyOnceWith(
+        identity.certificateDer,
+        "branch-certificate.pem",
+        privateDer,
+      ),
+    );
   });
 
   it("downloads separate PEM files and sends only the certificate on Save", async () => {

@@ -163,18 +163,55 @@ describe("EncryptionNetwork", () => {
     expect(m("SetSpecialListener").mock.calls[0][0].VpnOverIcmpListener_bool).toBe(true);
   });
 
-  it("regenerates the server certificate with the given CN", async () => {
+  it("replaces the server certificate only after explicit confirmation", async () => {
     m("RegenerateServerCert").mockResolvedValue({});
     const user = userEvent.setup();
     render(<EncryptionNetwork />);
 
     const c = card("Server SSL certificate");
     await user.click(await within(c).findByRole("button", { name: /Regenerate self-signed/i }));
-    await user.type(await screen.findByLabelText("Common name"), "vpn.example.com");
-    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    const commonName = await screen.findByLabelText("Common name");
+    const continueButton = () => screen.getByRole("button", { name: "Continue" });
+    expect(continueButton()).toBeDisabled();
+    await user.type(commonName, " vpn.example.com ");
+    await user.dblClick(continueButton());
+    expect(screen.getByRole("dialog", { name: /replace certificate/i })).toBeVisible();
+    expect(screen.getByText(/clients that pin or trust/i)).toBeVisible();
+    expect(screen.getByText("vpn.example.com")).toBeVisible();
+    expect(m("RegenerateServerCert")).not.toHaveBeenCalled();
+
+    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByLabelText("Common name")).toHaveValue(" vpn.example.com ");
+    expect(m("RegenerateServerCert")).not.toHaveBeenCalled();
+
+    await user.click(continueButton());
+    await user.click(screen.getByRole("button", { name: "Replace certificate" }));
 
     await waitFor(() => expect(m("RegenerateServerCert")).toHaveBeenCalledTimes(1));
     expect(m("RegenerateServerCert").mock.calls[0][0].StrValue_str).toBe("vpn.example.com");
+  });
+
+  it("rejects a 65-character CN and opens confirmation on Enter at 64", async () => {
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    await user.click(await screen.findByRole("button", { name: /regenerate self-signed/i }));
+    const commonName = screen.getByLabelText("Common name");
+    const cn64 = "a".repeat(52) + ".example.com";
+    await user.type(commonName, cn64 + "m");
+    expect(commonName).toHaveAccessibleDescription(/use 64 characters or fewer/i);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Replace certificate" })).not.toBeInTheDocument();
+
+    await user.keyboard("{Backspace}");
+    expect(commonName).toHaveValue(cn64);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: /replace certificate/i })).toBeVisible();
+    expect(screen.getByText(cn64)).toBeVisible();
+    expect(m("RegenerateServerCert")).not.toHaveBeenCalled();
   });
 
   it("decrypts and imports a PKCS #12 certificate in the browser", async () => {
