@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,13 +55,27 @@ it("hands off both named artifacts into separate data directories without a publ
   expect(publisher.env.IMMUTABLE_RELEASES_CONFIRMED).toBe("${{ vars.IMMUTABLE_RELEASES_CONFIRMED }}");
 });
 
-// Exercise the actual shell with canned API replies. No credentials, network CLI or checkout on PATH.
-function checkPublication({ tag = "v1.2.3", notes = false, confirmed = true, success = false }, plan) {
+// Run the actual publisher with a local bare remote and canned GitHub API replies.
+function checkPublication({ tag = "v1.2.3", notes = false, confirmed = true, success = false,
+  annotated = false, initialTag = "current" }, plan) {
   const dir = mkdtempSync(join(tmpdir(), "release-test-"));
   try {
-    for (const subdir of ["bin", "release-bundles", "release-srpm"]) mkdirSync(join(dir, subdir));
-    for (const cmd of ["jq", "sha256sum", "cmp"]) symlinkSync("/usr/bin/" + cmd, join(dir, "bin", cmd));
+    for (const subdir of ["bin", "example", "release-bundles", "release-srpm"]) mkdirSync(join(dir, subdir));
+    for (const cmd of ["jq", "sha256sum", "cmp", "git", "awk"]) symlinkSync("/usr/bin/" + cmd, join(dir, "bin", cmd));
     symlinkSync("/usr/bin/true", join(dir, "bin", "sleep"));
+    const remote = join(dir, "example", "project.git");
+    const gitEnv = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org",
+      GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.org" };
+    const git = (...args) => execFileSync("/usr/bin/git", ["--git-dir", remote, ...args],
+      { env: gitEnv, encoding: "utf8", input: "" }).trim();
+    git("init", "--bare", "--quiet");
+    const tree = git("mktree");
+    const commit = git("commit-tree", tree, "-m", "built");
+    const other = git("commit-tree", tree, "-m", "other");
+    if (initialTag !== "missing") {
+      git("tag", ...(annotated ? ["-a", "-m", "annotation"] : []), tag, initialTag === "moved" ? other : commit);
+    }
     const version = tag.slice(1);
     const rpm = "softethervpn-console-" + version.replace("-", ".") + "-1.fc42.src.rpm";
     const paths = [
@@ -98,11 +112,11 @@ function checkPublication({ tag = "v1.2.3", notes = false, confirmed = true, suc
       assets, draft,
       list: (pages, fail) => api("--paginate --slurp " + base + "?per_page=100", pages, fail),
       create: () => {
-        api(repo + "/git/ref/tags/" + tag + " --silent");
         api(base + " -f tag_name=" + tag + " -F draft=true -F prerelease=" + prerelease +
           " -f name=SoftEther VPN Console " + tag + " -F " + (notes ? "body=@" + notesFile : "generate_release_notes=true"), draft);
       },
       read: (existing, overrides) => api(base + "/41", { ...draft, assets: existing, ...overrides }),
+      changeTagAfterPreviousCall: (state) => writeFileSync(join(dir, "change" + (calls.length - 1)), state),
       upload: (i, fail) => {
         const path = paths[Math.floor(i / 2)] + (i % 2 ? ".sha256" : "");
         api("--method POST https://uploads.github.com/" + base + "/41/assets?name=" + basename(path) +
@@ -118,12 +132,20 @@ function checkPublication({ tag = "v1.2.3", notes = false, confirmed = true, suc
       printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
       printf '%s\\n' "$((i + 1))" > "$RUNNER_TEMP/index"
       [[ -f "$RUNNER_TEMP/reply$i" ]] || return 99
+      if [[ -f "$RUNNER_TEMP/change$i" ]]; then
+        if [[ "$(< "$RUNNER_TEMP/change$i")" == missing ]]; then
+          git --git-dir="$TEST_REMOTE" update-ref -d "refs/tags/$GITHUB_REF_NAME"
+        else
+          git --git-dir="$TEST_REMOTE" update-ref "refs/tags/$GITHUB_REF_NAME" "$OTHER_COMMIT"
+        fi
+      fi
       printf '%s\\n' "$(< "$RUNNER_TEMP/reply$i")"
       [[ ! -f "$RUNNER_TEMP/fail$i" ]]
     }`;
     const result = spawnSync("/bin/bash", ["--norc", "-eo", "pipefail", "-c", gh + "\n" + publish.steps.at(-1).run], {
       cwd: dir, encoding: "utf8", timeout: 5000,
-      env: { PATH: join(dir, "bin"), RUNNER_TEMP: dir, GH_REPO: "example/project", GITHUB_REF_NAME: tag,
+      env: { ...gitEnv, PATH: join(dir, "bin"), RUNNER_TEMP: dir, GH_REPO: "example/project", GITHUB_REF_NAME: tag,
+        GITHUB_SERVER_URL: "file://" + dir, GIT_ALLOW_PROTOCOL: "file", BUILT_COMMIT: commit, OTHER_COMMIT: other, TEST_REMOTE: remote,
         SRPM_NAME: rpm, IMMUTABLE_RELEASES_CONFIRMED: String(confirmed) },
     });
     expect(result.error).toBeUndefined();
@@ -136,7 +158,7 @@ function checkPublication({ tag = "v1.2.3", notes = false, confirmed = true, suc
 }
 
 it.each(["v1.2.3", "v1.2.3-rc.1"])("creates a draft and verifies all six assets before publishing %s", (tag) => {
-  checkPublication({ tag, notes: tag.includes("-"), success: true }, ({ assets, draft, list, create, read, upload, publish }) => {
+  checkPublication({ tag, notes: tag.includes("-"), annotated: tag.includes("-"), success: true }, ({ assets, draft, list, create, read, upload, publish }) => {
     list([[]]);
     create();
     if (tag.includes("-")) list([[]]);
@@ -176,6 +198,24 @@ it("resumes a paginated draft, uploading only its missing sidecar", () => {
 });
 
 it("requires confirmation before any API call", () => checkPublication({ confirmed: false }, () => {}));
+
+it.each(["missing", "moved"])("rejects a %s tag before creating or reusing a draft", (initialTag) => {
+  for (const reuse of [false, true]) {
+    const stderr = checkPublication({ initialTag, annotated: true }, ({ list, draft }) => list([reuse ? [draft] : []]));
+    expect(stderr).toContain(initialTag === "missing" ? "Cannot resolve refs/tags/" : "expected built commit");
+  }
+});
+
+it.each(["missing", "moved"])("does not publish if the verified tag is now %s", (state) => {
+  const stderr = checkPublication({ annotated: true }, ({ assets, draft, list, read, changeTagAfterPreviousCall }) => {
+    list([[draft]]);
+    for (const _ of assets) read(assets);
+    list([[draft]]);
+    read(assets);
+    changeTagAfterPreviousCall(state);
+  });
+  expect(stderr).toContain(state === "missing" ? "Cannot resolve refs/tags/" : "expected built commit");
+});
 
 it.each(["lookup failure", "published", "ambiguous", "competing creation", "digest mismatch", "missing digest", "duplicate upload",
   "published between uploads", "incomplete at publish"])("stops on %s without further writes", (scenario) => {

@@ -12,6 +12,8 @@ jobs:
   release:
     name: Build release bundles
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,6 +39,9 @@ jobs:
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
           [[ "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          commit="$(git rev-parse --verify HEAD)"
+          [[ "$commit" == "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" ]]
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
           for manifest in \
             package.json \
             package-lock.json \
@@ -155,6 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.release.outputs.commit }}
           SRPM_NAME: ${{ needs.srpm.outputs.filename }}
           IMMUTABLE_RELEASES_CONFIRMED: ${{ vars.IMMUTABLE_RELEASES_CONFIRMED }}
         run: |
@@ -197,7 +203,24 @@ jobs:
               elif length == 1 and .[0].draft == true then .[0].id | numbers
               else error("published or ambiguous release for " + $tag) end'
           }
+          verify_tag() {
+            local ref="refs/tags/$GITHUB_REF_NAME" refs actual
+            [[ "$BUILT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+            # One advertisement includes the direct ref and its peeled target, if annotated.
+            if ! refs="$(GIT_TERMINAL_PROMPT=0 git -c 'credential.helper=!gh auth git-credential' \
+                ls-remote --exit-code "$GITHUB_SERVER_URL/$GH_REPO.git" "$ref" "$ref^{}")"; then
+              echo "Cannot resolve $ref; expected $BUILT_COMMIT. Stopping publication." >&2
+              return 1
+            fi
+            actual="$(awk -v ref="$ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
+              END {if (direct) print (peeled ? peeled : direct)}' <<< "$refs")"
+            if [[ "$actual" != "$BUILT_COMMIT" ]]; then
+              echo "$ref points to $actual; expected built commit $BUILT_COMMIT." >&2
+              return 1
+            fi
+          }
           id="$(lookup_draft)"
+          verify_tag
           prerelease=false
           if [[ "$version" == *-* ]]; then prerelease=true; fi
           if [[ "$id" == missing ]]; then
@@ -207,7 +230,6 @@ jobs:
             if [[ -f "$release_notes" ]]; then
               notes_option=(-F "body=@$release_notes")
             fi
-            gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --silent
             id="$(gh api "$releases" -f tag_name="$GITHUB_REF_NAME" -F draft=true \
               -F prerelease="$prerelease" -f name="SoftEther VPN Console $GITHUB_REF_NAME" \
               "${notes_option[@]}" | jq -er '.id')"
@@ -247,4 +269,5 @@ jobs:
           [[ "$current" == "$id" ]]
           present="$(draft_assets)"
           jq -e --argjson expected "$expected" '. == $expected' <<< "$present" > /dev/null
+          verify_tag
           gh api --method PATCH "$releases/$id" -F draft=false -F prerelease="$prerelease" --silent

@@ -44,3 +44,10 @@ Leave draft assets and publication to the publisher. It resumes a draft only
 when every existing asset has its expected SHA-256 digest. After an interrupted
 upload, retry the publish job with the original build artifacts. A conflicting
 asset, missing digest, or already published tag stops the job without repair.
+
+Before creating or resuming a draft, and again immediately before publishing,
+the publisher checks that the remote tag still points to the commit used for
+the release bundles. Both lightweight and annotated tags are supported. A
+missing, unreadable, or moved tag stops the job; the publisher never repairs
+the tag. Protect release tags against updates and deletion: these checks do
+not lock the tag between verification and publication.
