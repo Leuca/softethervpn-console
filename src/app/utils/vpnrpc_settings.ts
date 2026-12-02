@@ -35,6 +35,16 @@ export const createManagedRpc = (id: string | null): VPN.VpnServerRpc => {
 };
 
 const client = consoleMode === "managed" ? createManagedRpc(connectionId) : new VPN.VpnServerRpc();
+if (consoleMode === "integrated" && process.env.NODE_ENV === "development") {
+  // The SDK's browser transport does not set Content-Type for its JSON string.
+  const transport = new VPN.JsonRpcClient(
+    "/api/",
+    { "Content-Type": "application/json" },
+    true,
+    false,
+  );
+  client.CallAsync = transport.CallAsync.bind(transport);
+}
 export const api = new Proxy(client, {
   get(target, property, receiver) {
     const value = Reflect.get(target, property, receiver);

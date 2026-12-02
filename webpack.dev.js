@@ -21,6 +21,21 @@ const VPN_PORT = process.env.VPN_DEV_PORT || '5555';
 const VPN_HUB = process.env.VPN_DEV_HUB || '';
 const VPN_PASSWORD = process.env.VPN_DEV_PASSWORD || '';
 
+function allowDevRpc(_pathname, req) {
+  if (req.method !== 'POST' || req.url !== '/api/' || req.originalUrl !== '/api/') return false;
+  const { host, origin, 'content-type': type, 'sec-fetch-site': site } = req.headers;
+  if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(type || '')) return false;
+  if (site !== undefined && site !== 'same-origin') return false;
+
+  // Use the effective TCP listener, never forwarded headers or a caller-supplied origin.
+  const { localAddress, localPort, encrypted } = req.socket;
+  if (localAddress !== '127.0.0.1' && localAddress !== '::1') return false;
+  const port = localPort === (encrypted ? 443 : 80) ? '' : `:${localPort}`;
+  const literal = localAddress === '::1' ? '[::1]' : localAddress;
+  return (host === literal + port || host === 'localhost' + port) &&
+    origin === `${encrypted ? 'https' : 'http'}://${host}`;
+}
+
 module.exports = merge(common('development'), {
   mode: 'development',
   // Cheaper source maps: correct file/line mapping without the per-column
@@ -56,7 +71,7 @@ module.exports = merge(common('development'), {
     // credentials. SoftEther drops requests with an empty hub header.
     proxy: [
       {
-        context: ['/api'],
+        context: allowDevRpc,
         target: `https://${VPN_HOST}:${VPN_PORT}`,
         secure: true,
         changeOrigin: true,

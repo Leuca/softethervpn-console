@@ -12,7 +12,7 @@ it.each([undefined, "vpn.example.test"])("verifies the HTTPS upstream for %s", (
       process.execPath,
       [
         "-p",
-        "JSON.stringify(require(process.argv[1]).devServer.proxy.find(p => p.context.includes('/api')))",
+        "JSON.stringify(require(process.argv[1]).devServer.proxy[0])",
         resolve("webpack.dev.js"),
       ],
       { cwd, env: host ? { VPN_DEV_HOST: host } : {}, encoding: "utf8" },
@@ -25,3 +25,16 @@ it.each([undefined, "vpn.example.test"])("verifies the HTTPS upstream for %s", (
     rmdirSync(cwd);
   }
 });
+
+it("forwards only same-origin JSON POSTs to the exact development RPC endpoint", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "dev-proxy-admission-"));
+  try {
+    execFileSync(process.execPath, [resolve("src/test/fixtures/devProxyAdmission.cjs")], {
+      cwd,
+      env: { VPN_DEV_PASSWORD: "test-only" },
+      timeout: 20000,
+    });
+  } finally {
+    rmdirSync(cwd);
+  }
+}, 25000);

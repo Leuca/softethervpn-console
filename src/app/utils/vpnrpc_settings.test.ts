@@ -32,6 +32,24 @@ it("does not log raw RPC requests or responses in development", async () => {
   expect(log).not.toHaveBeenCalled();
 });
 
+it("declares the JSON media type for integrated development RPCs", async () => {
+  vi.stubEnv("NODE_ENV", "development");
+  vi.doMock("@app/consoleMode", () => ({ consoleMode: "integrated" }));
+  try {
+    const post = vi.spyOn(VPN.HttpClient.prototype, "PostAsync").mockResolvedValue({
+      Body: JSON.stringify({ jsonrpc: "2.0", id: "1", result: {} }),
+    });
+    const { api } = await import("./vpnrpc_settings");
+    await api.GetServerInfo();
+    expect(post.mock.calls[0].slice(0, 2)).toEqual([
+      "/api/",
+      { "Content-Type": "application/json" },
+    ]);
+  } finally {
+    vi.doMock("@app/consoleMode", () => ({ consoleMode: "managed" }));
+  }
+});
+
 it("keeps generated methods and read retries bound to the original document connection", async () => {
   const a = "a".repeat(43);
   const b = "b".repeat(43);
