@@ -21,6 +21,11 @@ On either server, editing or toggling one rule replaces the whole list. If hub
 options would clear username filters or packet simulation settings on other
 rules, the console lists those changes and asks for confirmation before saving.
 
+Hub source-IP access control is separate from the packet ACL. Editing it in
+either console mode requires a server that supports `SetAcListIfCurrent`.
+Stock servers remain readable. A conflict keeps the local edits visible but read-only;
+close and reopen the editor to review the latest rules before reapplying them.
+
 Viewing the server certificate and checking its common name after a DDNS rename
 require the native `GetServerPublicCert` RPC in both modes. On stock servers
 without this method the viewer is unavailable and DDNS skips the optional

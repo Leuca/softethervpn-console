@@ -40,6 +40,7 @@ type RuleDraft = {
 
 const ZERO4 = "0.0.0.0";
 const FULL4 = "255.255.255.255";
+const MAX_PRIORITY = 0xffffffff;
 
 const parseInteger = (value: string): number | null => {
   const text = value.trim();
@@ -171,10 +172,14 @@ const sortRules = (rules: VPN.VpnAc[]): VPN.VpnAc[] =>
 const normalizeRules = (rules: VPN.VpnAc[]): VPN.VpnAc[] =>
   sortRules(rules).map((rule, index) => new VPN.VpnAc({ ...rule, Id_u32: index + 1 }));
 
+// Positional IDs and the unused subnet mask on single-address rules are not edits.
+const policyKey = (rules: VPN.VpnAc[]) =>
+  JSON.stringify(rules.map((r) => [r.Priority_u32, r.Deny_bool, ruleAddress(r)]));
+
 const defaultDraft = (rules: VPN.VpnAc[]): RuleDraft => ({
   id: null,
   action: "allow",
-  priority: String((rules.length ? Math.max(...rules.map((rule) => rule.Priority_u32)) : 0) + 100),
+  priority: String(Math.min(MAX_PRIORITY, Math.max(0, ...rules.map((r) => r.Priority_u32)) + 100)),
   ipVersion: "ipv4",
   masked: false,
   ipAddress: "",
@@ -194,8 +199,8 @@ const draftFromRule = (rule: VPN.VpnAc): RuleDraft => ({
 const validateDraft = (draft: RuleDraft): string[] => {
   const errors: string[] = [];
   const priority = parseInteger(draft.priority);
-  if (priority === null || priority < 1) {
-    errors.push("Priority must be 1 or higher.");
+  if (priority === null || priority < 1 || priority > MAX_PRIORITY) {
+    errors.push(`Priority must be between 1 and ${MAX_PRIORITY}.`);
   }
   if (draft.ipVersion === "ipv4") {
     if (!isIpv4(draft.ipAddress)) {
@@ -242,29 +247,40 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
   const [pendingDelete, setPendingDelete] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [baseline, setBaseline] = React.useState({ policy: "", revision: "" });
+  const [stale, setStale] = React.useState(false);
 
-  const load = React.useCallback(() => {
+  React.useEffect(() => {
+    if (!open) return;
+    let active = true;
     setDraft(null);
     setPendingDelete(null);
     setError(null);
+    setStale(false);
     Promise.all([
       api.GetAcList(new VPN.VpnRpcAcList({ HubName_str: hub })),
       api.GetHubAdminOptions(new VPN.VpnRpcAdminOption({ HubName_str: hub })),
     ])
       .then(([current, admin]) => {
-        setRules(normalizeRules(current.ACList ?? []));
+        if (!active) return;
+        const snapshot = normalizeRules(current.ACList ?? []);
+        const token = (current as VPN.VpnRpcAcList & { AclRevision_str?: string }).AclRevision_str;
+        setBaseline({ policy: policyKey(snapshot), revision: token ?? "" });
+        setRules(snapshot);
         setAdminOptions(admin.AdminOptionList ?? []);
       })
-      .catch((e) => setError(String(e)));
-  }, [hub]);
-
-  React.useEffect(() => {
-    if (open) {
-      load();
-    }
-  }, [load, open]);
+      .catch((e) => {
+        if (active) setError(String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [hub, open]);
 
   const canChange = canChangeAccessControl(user, adminOptions);
+  const editable = canChange && !!baseline.revision && !saving && !stale;
+  const currentPolicy = rules === null ? null : policyKey(rules);
+  const canSave = editable && currentPolicy !== null && currentPolicy !== baseline.policy;
   const isLoading = rules === null && error === null;
   const validation = draft ? validateDraft(draft) : [];
 
@@ -299,22 +315,34 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
     setRules(null);
     setOpen(true);
   };
-  const dismissEditor = useEditorDismiss(open && rules !== null, rules, () => setOpen(false));
+  const dismissEditor = useEditorDismiss(open && rules !== null, currentPolicy, () =>
+    setOpen(false),
+  );
 
   const save = () => {
-    if (rules === null) {
+    if (!canSave || rules === null) {
       return;
     }
     setSaving(true);
     setError(null);
     api
-      .SetAcList(new VPN.VpnRpcAcList({ HubName_str: hub, ACList: rules }))
+      .CallAsync("SetAcListIfCurrent", {
+        HubName_str: hub,
+        ACList: rules,
+        NumItem_u32: rules.length,
+        AclRevision_str: baseline.revision,
+      })
       .then(() => {
         setSaving(false);
         setOpen(false);
       })
       .catch((e) => {
-        setError(String(e));
+        if (Number(e?.Error?.code) === 29) {
+          setStale(true);
+          setError(
+            "The server rules changed. Your edits are still here. Close and reopen the editor to load the current rules before reapplying your changes.",
+          );
+        } else setError(String(e));
         setSaving(false);
       });
   };
@@ -334,7 +362,9 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
       <Modal
         variant={ModalVariant.large}
         isOpen={open && draft === null && pendingDelete === null}
-        onClose={dismissEditor}
+        onClose={() => {
+          if (!saving) dismissEditor();
+        }}
         aria-label="Source IP Access Control"
       >
         <ModalHeader title="Source IP Access Control" />
@@ -345,7 +375,7 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
                 variant="secondary"
                 icon={<PlusCircleIcon />}
                 onClick={() => rules && setDraft(defaultDraft(rules))}
-                isDisabled={rules === null || saving || !canChange}
+                isDisabled={rules === null || !editable}
               >
                 Add rule
               </Button>
@@ -360,9 +390,11 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
                 {error}
               </Alert>
             )}
-            {!canChange && rules !== null && (
+            {(!canChange || !baseline.revision) && rules !== null && (
               <Alert variant="info" title="Rules are read-only" isInline>
-                This connection cannot modify source IP access control rules.
+                {!canChange
+                  ? "This connection cannot modify source IP access control rules."
+                  : "Upgrade the VPN server to edit source IP rules without overwriting another administrator's changes."}
               </Alert>
             )}
 
@@ -402,16 +434,17 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
                       </Td>
                       <Td isActionCell>
                         <ActionsColumn
+                          isDisabled={!editable}
                           items={[
                             {
                               title: "Edit",
                               onClick: () => setDraft(draftFromRule(rule)),
-                              isDisabled: !canChange,
+                              isDisabled: !editable,
                             },
                             {
                               title: "Delete",
                               onClick: () => setPendingDelete(rule.Id_u32),
-                              isDisabled: !canChange,
+                              isDisabled: !editable,
                             },
                           ]}
                         />
@@ -424,12 +457,7 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
           </Flex>
         </ModalBody>
         <ModalFooter>
-          <Button
-            variant="primary"
-            onClick={save}
-            isDisabled={rules === null || saving || !canChange}
-            isLoading={saving}
-          >
+          <Button variant="primary" onClick={save} isDisabled={!canSave} isLoading={saving}>
             Save rules
           </Button>
           <Button variant="link" onClick={dismissEditor} isDisabled={saving}>
@@ -472,6 +500,7 @@ const HubSourceAccessControl: React.FunctionComponent<HubSourceAccessControlProp
                 <TextInput
                   type="number"
                   min={1}
+                  max={MAX_PRIORITY}
                   id="source-ac-priority"
                   value={draft.priority}
                   onChange={(_event, value) => setDraftField({ priority: value })}

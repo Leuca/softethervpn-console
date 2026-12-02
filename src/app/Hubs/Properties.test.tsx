@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
 import { Properties } from "./Properties";
+import { PendingDraftsProvider } from "@app/managed/pendingDrafts";
 import { api } from "@app/utils/vpnrpc_settings";
 
 let serverUser = "Administrator";
@@ -20,6 +21,7 @@ vi.mock("@app/utils/vpnrpc_settings", () => ({
     SetHubExtOptions: vi.fn(),
     GetAcList: vi.fn(),
     SetAcList: vi.fn(),
+    CallAsync: vi.fn(),
   },
 }));
 
@@ -42,7 +44,7 @@ const setHubAdminOptions = api.SetHubAdminOptions as unknown as Mock;
 const getHubExtOptions = api.GetHubExtOptions as unknown as Mock;
 const setHubExtOptions = api.SetHubExtOptions as unknown as Mock;
 const getAcList = api.GetAcList as unknown as Mock;
-const setAcList = api.SetAcList as unknown as Mock;
+const setAcList = api.CallAsync as unknown as Mock;
 
 // GetHub is not relied on to echo HubName_str; the save sets it from the prop.
 const hubConfig = {
@@ -92,6 +94,7 @@ describe("Properties", () => {
       ],
     });
     getAcList.mockResolvedValue({
+      AclRevision_str: "initial",
       ACList: [
         {
           Id_u32: 1,
@@ -316,11 +319,15 @@ describe("Properties", () => {
     expect(within(extDialog).getByLabelText("Value for NoIpTable")).toBeDisabled();
   });
 
-  it("loads source IP access control rules", async () => {
+  it("treats an unchanged single-address rule as clean for both Save and Close", async () => {
     getHub.mockResolvedValue({ ...hubConfig });
     const user = userEvent.setup();
 
-    render(<Properties hub="DEFAULT" />);
+    render(
+      <PendingDraftsProvider>
+        <Properties hub="DEFAULT" />
+      </PendingDraftsProvider>,
+    );
     await screen.findByLabelText("Max sessions");
     expect(getAcList).not.toHaveBeenCalled();
 
@@ -329,6 +336,26 @@ describe("Properties", () => {
 
     expect(await within(acDialog).findByText("192.0.2.10")).toBeInTheDocument();
     expect(within(acDialog).getByText("Allow")).toBeInTheDocument();
+    const save = within(acDialog).getByRole("button", { name: "Save rules" });
+    expect(save).toBeDisabled();
+    await user.click(within(acDialog).getByRole("button", { name: /kebab toggle/i }));
+    await user.click(await screen.findByText("Edit"));
+    await user.click(screen.getByRole("button", { name: "Save rule" }));
+    expect(await screen.findByRole("button", { name: "Save rules" })).toBeDisabled();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      await user.click(screen.getByText("Close"));
+      expect(confirm).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Source IP Access Control" }),
+        ).not.toBeInTheDocument(),
+      );
+    } finally {
+      confirm.mockRestore();
+    }
+    expect(api.CallAsync).not.toHaveBeenCalled();
+    expect(api.SetAcList).not.toHaveBeenCalled();
     expect(getAcList.mock.calls[0][0]).toMatchObject({ HubName_str: "DEFAULT" });
     expect(getHubAdminOptions.mock.calls[0][0]).toMatchObject({ HubName_str: "DEFAULT" });
   });
@@ -346,50 +373,120 @@ describe("Properties", () => {
     ).toBeInTheDocument();
   });
 
-  it("adds and saves source IP access control rules", async () => {
+  it.each([false, true])(
+    "saves only against the opened source ACL revision (stale: %s)",
+    async (stale) => {
+      getHub.mockResolvedValue({ ...hubConfig });
+      setAcList.mockResolvedValue({});
+      if (stale) setAcList.mockRejectedValueOnce({ Error: { code: 29 } });
+      const user = userEvent.setup();
+
+      render(
+        <PendingDraftsProvider>
+          <Properties hub="DEFAULT" />
+        </PendingDraftsProvider>,
+      );
+      await user.click(await screen.findByRole("button", { name: "Source IP Access Control" }));
+      const acDialog = await screen.findByRole("dialog", { name: "Source IP Access Control" });
+      await within(acDialog).findByText("192.0.2.10");
+
+      await user.click(within(acDialog).getByRole("button", { name: "Add rule" }));
+      const ruleDialog = await screen.findByRole("dialog", { name: "Source IP rule" });
+      await user.selectOptions(within(ruleDialog).getByLabelText("Action"), "deny");
+      fireEvent.change(within(ruleDialog).getByLabelText("IP address"), {
+        target: { value: "198.51.100.25" },
+      });
+      await user.click(within(ruleDialog).getByRole("button", { name: "Add rule" }));
+      await waitFor(() => expect(ruleDialog).not.toBeInTheDocument());
+
+      const updatedDialog = await screen.findByRole("dialog", { name: "Source IP Access Control" });
+      expect(await within(updatedDialog).findByText("198.51.100.25")).toBeInTheDocument();
+      await user.click(within(updatedDialog).getByRole("button", { name: "Save rules" }));
+
+      expect(setAcList).toHaveBeenCalledTimes(1);
+      const [method, sent] = setAcList.mock.calls[0];
+      expect(method).toBe("SetAcListIfCurrent");
+      expect(sent).toMatchObject({ AclRevision_str: "initial", NumItem_u32: 2 });
+      expect(api.SetAcList).not.toHaveBeenCalled();
+      if (stale) {
+        expect(await within(updatedDialog).findByText(/Your edits are still here/)).toBeVisible();
+        expect(within(updatedDialog).getByText("198.51.100.25")).toBeVisible();
+        expect(within(updatedDialog).getByRole("button", { name: "Save rules" })).toBeDisabled();
+        expect(within(updatedDialog).getByRole("button", { name: "Add rule" })).toBeDisabled();
+        for (const actions of within(updatedDialog).getAllByRole("button", {
+          name: /kebab toggle/i,
+        })) {
+          expect(actions).toBeDisabled();
+        }
+        for (const close of within(updatedDialog).getAllByRole("button", { name: "Close" })) {
+          expect(close).toBeEnabled();
+        }
+        const confirm = vi
+          .spyOn(window, "confirm")
+          .mockReturnValueOnce(false)
+          .mockReturnValueOnce(true);
+        try {
+          await user.click(within(updatedDialog).getByText("Close"));
+          expect(confirm).toHaveBeenCalledOnce();
+          expect(within(updatedDialog).getByText("198.51.100.25")).toBeVisible();
+          await user.click(within(updatedDialog).getByText("Close"));
+          await waitFor(() => expect(updatedDialog).not.toBeInTheDocument());
+        } finally {
+          confirm.mockRestore();
+        }
+      }
+      expect(sent.HubName_str).toBe("DEFAULT");
+      expect(sent.ACList).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            IpAddress_ip: "192.0.2.10",
+            Deny_bool: false,
+            Priority_u32: 100,
+          }),
+          expect.objectContaining({
+            IpAddress_ip: "198.51.100.25",
+            Deny_bool: true,
+            Priority_u32: 200,
+          }),
+        ]),
+      );
+    },
+  );
+
+  it("caps the suggested source ACL priority and rejects values outside the wire range", async () => {
     getHub.mockResolvedValue({ ...hubConfig });
+    getAcList.mockResolvedValue({
+      AclRevision_str: "initial",
+      ACList: [{ IpAddress_ip: "192.0.2.10", Priority_u32: 4294967294 }],
+    });
     setAcList.mockResolvedValue({});
     const user = userEvent.setup();
-
     render(<Properties hub="DEFAULT" />);
     await user.click(await screen.findByRole("button", { name: "Source IP Access Control" }));
-    const acDialog = await screen.findByRole("dialog", { name: "Source IP Access Control" });
-    await within(acDialog).findByText("192.0.2.10");
-
-    await user.click(within(acDialog).getByRole("button", { name: "Add rule" }));
-    const ruleDialog = await screen.findByRole("dialog", { name: "Source IP rule" });
-    await user.selectOptions(within(ruleDialog).getByLabelText("Action"), "deny");
-    fireEvent.change(within(ruleDialog).getByLabelText("IP address"), {
-      target: { value: "198.51.100.25" },
+    await screen.findByText("192.0.2.10");
+    await user.click(screen.getByRole("button", { name: "Add rule" }));
+    const editor = within(await screen.findByRole("dialog", { name: "Source IP rule" }));
+    const priority = editor.getByLabelText("Priority");
+    const add = editor.getByRole("button", { name: "Add rule" });
+    expect(priority).toHaveValue(4294967295);
+    fireEvent.change(editor.getByLabelText("IP address"), { target: { value: "192.0.2.11" } });
+    for (const value of ["0", "4294967296"]) {
+      fireEvent.change(priority, { target: { value } });
+      expect(add).toBeDisabled();
+    }
+    expect(setAcList).not.toHaveBeenCalled();
+    fireEvent.change(priority, { target: { value: "4294967295" } });
+    await user.click(add);
+    await user.click(await screen.findByRole("button", { name: "Save rules" }));
+    expect(setAcList.mock.calls[0][1].ACList[1]).toMatchObject({
+      IpAddress_ip: "192.0.2.11",
+      Priority_u32: 4294967295,
     });
-    await user.click(within(ruleDialog).getByRole("button", { name: "Add rule" }));
-    await waitFor(() => expect(ruleDialog).not.toBeInTheDocument());
-
-    const updatedDialog = await screen.findByRole("dialog", { name: "Source IP Access Control" });
-    expect(await within(updatedDialog).findByText("198.51.100.25")).toBeInTheDocument();
-    await user.click(within(updatedDialog).getByRole("button", { name: "Save rules" }));
-
-    const sent = setAcList.mock.calls[0][0];
-    expect(sent.HubName_str).toBe("DEFAULT");
-    expect(sent.ACList).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          IpAddress_ip: "192.0.2.10",
-          Deny_bool: false,
-          Priority_u32: 100,
-        }),
-        expect.objectContaining({
-          IpAddress_ip: "198.51.100.25",
-          Deny_bool: true,
-          Priority_u32: 200,
-        }),
-      ]),
-    );
   });
 
   it("converts IPv6 prefix masks before saving source IP access control rules", async () => {
     getHub.mockResolvedValue({ ...hubConfig });
-    getAcList.mockResolvedValue({ ACList: [] });
+    getAcList.mockResolvedValue({ ACList: [], AclRevision_str: "empty" });
     setAcList.mockResolvedValue({});
     const user = userEvent.setup();
 
@@ -414,7 +511,7 @@ describe("Properties", () => {
     const updatedDialog = await screen.findByRole("dialog", { name: "Source IP Access Control" });
     await user.click(within(updatedDialog).getByRole("button", { name: "Save rules" }));
 
-    expect(setAcList.mock.calls[0][0].ACList).toEqual([
+    expect(setAcList.mock.calls[0][1].ACList).toEqual([
       expect.objectContaining({
         IpAddress_ip: "2001:db8::",
         SubnetMask_ip: "ffff:ffff:ffff:ffff:0:0:0:0",
@@ -463,7 +560,19 @@ describe("Properties", () => {
     ).not.toBeInTheDocument();
 
     await user.click(within(afterDeleteDialog).getByRole("button", { name: "Save rules" }));
-    expect(setAcList.mock.calls[0][0].ACList).toEqual([]);
+    expect(setAcList.mock.calls[0][1].ACList).toEqual([]);
+  });
+
+  it("shows source IP rules read-only when the server cannot guard replacements", async () => {
+    getHub.mockResolvedValue({ ...hubConfig });
+    getAcList.mockResolvedValueOnce({ ACList: [] });
+    const user = userEvent.setup();
+    render(<Properties hub="DEFAULT" />);
+    await user.click(await screen.findByRole("button", { name: "Source IP Access Control" }));
+    expect(await screen.findByText(/Upgrade the VPN server to edit source IP rules/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add rule" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save rules" })).toBeDisabled();
+    expect(api.SetAcList).not.toHaveBeenCalled();
   });
 
   it("keeps source IP access control read-only when hub admins are denied", async () => {

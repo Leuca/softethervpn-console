@@ -191,6 +191,7 @@ const Properties: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                 )}
               />
               <HubSourceAccessControl
+                key={hub}
                 hub={hub}
                 trigger={settingsTrigger(
                   "Source IP Access Control",
