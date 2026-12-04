@@ -3,6 +3,7 @@ import { LookupFunction } from 'node:net';
 import { FastifyPluginAsync } from 'fastify';
 import { SESSION_COOKIE } from './sessionCookie.js';
 import { SessionCredentials, SessionStore } from './sessions.js';
+import { UpstreamBusyError, withUpstreamSlot } from './upstreamAdmission.js';
 
 const RPC_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const RPC_BUDGET = { maxBytes: 16 * 1024 * 1024, deadlineMs: 6 * 60 * 1000 };
@@ -135,12 +136,16 @@ export const registerRpcProxy: FastifyPluginAsync<RpcProxyOptions> = async (serv
       }
 
       try {
-        const response = await forward(session, body);
+        const response = await withUpstreamSlot(session, () => forward(session, body));
         if (response.contentType) {
           reply.header('Content-Type', response.contentType);
         }
         return reply.code(response.statusCode).send(response.body);
-      } catch {
+      } catch (error) {
+        if (error instanceof UpstreamBusyError) {
+          return reply.header('Retry-After', '1').header('X-Gateway-Admission', 'busy')
+            .code(503).send({ error: error.message });
+        }
         return reply
           .code(502)
           .send({ error: 'Unable to reach the selected SoftEther VPN Server.' });

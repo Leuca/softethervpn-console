@@ -111,6 +111,18 @@ request in that session uses only those addresses; the hostname is not resolved
 again. Shared HTTPS socket pooling is disabled so a connection from another
 session cannot bypass this pin.
 
+Login probes and RPCs share eight in-flight slots per pinned IP and TCP port,
+and 16 across the gateway process. A multi-address hostname reserves one slot
+on each candidate listener until the request finishes. IPv4-mapped addresses
+share the IPv4 budget. Link-local IPv6 listeners on different interfaces have
+separate budgets; interface names and indexes share one when the OS can map them.
+If a required listener or the process is at capacity, the gateway returns
+`503` with `Retry-After: 1`
+without queuing or forwarding the request. The console retries startup reads
+once after one second on gateway admission rejection; writes are not retried.
+This leaves headroom for SoftEther's
+listener protections but cannot account for traffic from other clients.
+
 ## Health and troubleshooting
 
 `GET /healthz` returns `{"status":"ok"}` when the gateway process can serve

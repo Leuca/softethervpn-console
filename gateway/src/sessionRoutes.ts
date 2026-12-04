@@ -4,6 +4,7 @@ import { LoginRateLimiter } from './loginRateLimit.js';
 import { SESSION_COOKIE } from './sessionCookie.js';
 import { LoginCredentials, SessionCapacityError, SessionStore } from './sessions.js';
 import { UpstreamResolutionError, UpstreamResolver } from './upstreamResolution.js';
+import { UpstreamBusyError, withUpstreamSlot } from './upstreamAdmission.js';
 
 const cookieOptions = (id: string) => ({
   httpOnly: true,
@@ -73,8 +74,11 @@ export const registerSessionRoutes: FastifyPluginAsync<SessionRoutesOptions> = a
       }
 
       try {
-        await options.probe(credentials);
+        await withUpstreamSlot(credentials, () => options.probe(credentials));
       } catch (error) {
+        if (error instanceof UpstreamBusyError) {
+          return reply.header('Retry-After', '1').code(503).send({ error: error.message });
+        }
         if (error instanceof LoginProbeError) {
           return reply.code(error.statusCode).send({ error: error.message });
         }
