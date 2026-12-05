@@ -26,11 +26,14 @@ either console mode requires a server that supports `SetAcListIfCurrent`.
 Stock servers remain readable. A conflict keeps the local edits visible but read-only;
 close and reopen the editor to review the latest rules before reapplying them.
 
-Viewing the server certificate and checking its common name after a DDNS rename
-require the native `GetServerPublicCert` RPC in both modes. On stock servers
-without this method the viewer is unavailable and DDNS skips the optional
-regeneration prompt. Manual certificate import and regeneration remain available.
-The console does not fall back to `GetServerCert`, which can return a private key.
+The server certificate viewer and the DDNS rename check prefer the native
+`GetServerPublicCert` RPC in both modes. If the server reports it is
+unsupported, the viewer requires a secure browser context and explicit
+confirmation before retrieval. Use HTTPS for remote access. The legacy
+`GetServerCert` response can include the server's
+private key; the viewer only keeps and downloads the public certificate.
+DDNS never requests the key pair and skips the optional regeneration prompt
+on those servers. Manual certificate import and regeneration remain available.
 
 The upstream `5.2.5188` tag, source defaults, and published Windows binaries
 retain the embedded Build 5187 number. Build 5187 is therefore the Developer

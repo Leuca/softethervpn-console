@@ -72,6 +72,7 @@ const CertificateModal: React.FunctionComponent<CertificateModalProps> = ({
   isOpen,
   onClose,
 }) => {
+  const titleId = React.useId();
   const bytes = React.useMemo(() => binToBytes(certBin), [certBin]);
   const parsed = React.useMemo<ParsedCertificate | null>(() => {
     if (!bytes) {
@@ -95,8 +96,13 @@ const CertificateModal: React.FunctionComponent<CertificateModalProps> = ({
   const title = parsed ? `Certificate: ${parsed.subject.commonName || "Unknown"}` : "Certificate";
 
   return (
-    <Modal variant={ModalVariant.medium} isOpen={isOpen} onClose={onClose}>
-      <ModalHeader title={title} />
+    <Modal
+      variant={ModalVariant.medium}
+      isOpen={isOpen}
+      onClose={onClose}
+      aria-labelledby={titleId}
+    >
+      <ModalHeader title={title} labelId={titleId} />
       <ModalBody>
         {bytes !== null && parsed === null ? (
           <Alert variant="danger" title="Could not read certificate" isInline>

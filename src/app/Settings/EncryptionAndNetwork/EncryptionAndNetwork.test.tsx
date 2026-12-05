@@ -1,11 +1,20 @@
 import * as React from "react";
+import { X509Certificate } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import forge from "node-forge";
-import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EncryptionNetwork } from "./EncryptionAndNetwork";
+import { downloadBlob } from "@app/utils/blob_utils";
 import { api } from "@app/utils/vpnrpc_settings";
 import { CASCADE_PKCS12_ARCHIVE, PKCS12_ARCHIVE, PKCS12_PASSWORD } from "@app/utils/pkcs12.fixture";
+import { SELF_SIGNED_CERT_B64, SELF_SIGNED_CERT_DER } from "@app/utils/x509.fixture";
+import { JsonRpcException } from "vpnrpc/dist/vpnrpc";
+
+vi.mock("@app/utils/blob_utils", async (original) => ({
+  ...(await original<typeof import("@app/utils/blob_utils")>()),
+  downloadBlob: vi.fn(),
+}));
 
 vi.mock("@app/utils/vpnrpc_settings", () => ({
   api: {
@@ -30,6 +39,25 @@ const m = (name: keyof typeof api) => api[name] as unknown as Mock;
 const card = (title: string) => screen.getByText(title).closest(".pf-v6-c-card") as HTMLElement;
 const pkcs12File = (name = "server.p12", type = "application/x-pkcs12") =>
   new File([PKCS12_ARCHIVE().buffer as ArrayBuffer], name, { type });
+const readPem = (download: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsText(download);
+  });
+const publicReadUnsupported = new JsonRpcException({
+  code: 33,
+  message: "Unsupported",
+  data: null,
+});
+
+const regenerate = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("button", { name: "Regenerate self-signed certificate" }));
+  await user.type(screen.getByLabelText("Common name"), "vpn.example.com");
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByRole("button", { name: "Replace certificate" }));
+};
 
 const setup = () => {
   m("CallAsync").mockResolvedValue({ Cert_bin: "" });
@@ -50,11 +78,13 @@ const setup = () => {
 
 describe("EncryptionNetwork", () => {
   beforeEach(() => {
+    vi.stubGlobal("isSecureContext", true);
     vi.clearAllMocks();
     setup();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("keeps replacement available without requesting a key pair on older servers", async () => {
+  it("keeps replacement available without requesting a key pair after a viewer error", async () => {
     m("CallAsync")
       .mockRejectedValueOnce(new Error("Not supported"))
       .mockRejectedValueOnce(new Error("Viewer refresh unavailable"));
@@ -65,22 +95,252 @@ describe("EncryptionNetwork", () => {
     render(<EncryptionNetwork />);
     expect(await screen.findByText(/Public certificate unavailable/)).toBeVisible();
     expect(screen.getByRole("button", { name: "View current certificate" })).toBeDisabled();
-    const replace = async () => {
-      await user.click(screen.getByRole("button", { name: "Regenerate self-signed certificate" }));
-      await user.type(screen.getByLabelText("Common name"), "vpn.example.com");
-      await user.click(screen.getByRole("button", { name: "Continue" }));
-      await user.click(screen.getByRole("button", { name: "Replace certificate" }));
-    };
-    await replace();
+    await regenerate(user);
     expect(await screen.findByText(/Permission denied/)).toBeVisible();
     expect(screen.getByText(/Public certificate unavailable/)).toBeVisible();
-    await replace();
+    await regenerate(user);
     expect(await screen.findByText(/Viewer refresh unavailable/)).toBeVisible();
     expect(screen.getByText(/Public certificate unavailable/)).toBeVisible();
     expect(screen.queryByText(/Certificate operation failed/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Permission denied/)).not.toBeInTheDocument();
     expect(api.RegenerateServerCert).toHaveBeenCalledTimes(2);
     expect(api.CallAsync).toHaveBeenCalledWith("GetServerPublicCert", {});
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "View or download certificate" })).toBeNull();
+  });
+
+  it("requests the legacy key pair only with consent and downloads only the public PEM", async () => {
+    m("CallAsync").mockRejectedValue(publicReadUnsupported);
+    m("GetServerCert").mockResolvedValueOnce({
+      Cert_bin: SELF_SIGNED_CERT_B64,
+      Key_bin: "private-key-fixture",
+    });
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    const open = await screen.findByRole("button", { name: "View or download certificate" });
+    expect(screen.queryByText(/Code=33/)).not.toBeInTheDocument();
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+    await user.click(open);
+    const confirm = screen.getByRole("dialog", { name: /Get certificate\?$/ });
+    expect(confirm).toHaveAccessibleDescription(/send its TLS private key to your browser/);
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    await user.click(cancel);
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+
+    await user.click(open);
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+    expect(api.GetServerCert).toHaveBeenCalledOnce();
+    const viewer = await screen.findByRole("dialog", { name: /^Certificate:/ });
+    expect(viewer).not.toHaveTextContent("private-key-fixture");
+    expect(downloadBlob).not.toHaveBeenCalled();
+    await user.click(within(viewer).getByRole("button", { name: "Download (PEM)" }));
+    expect(downloadBlob).toHaveBeenCalledOnce();
+    const [download, filename] = vi.mocked(downloadBlob).mock.calls[0];
+    expect(filename).toMatch(/\.pem$/);
+    const pem = await readPem(download);
+    expect(pem).toMatch(/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\s*$/);
+    expect(pem).not.toMatch(/PRIVATE KEY|private-key-fixture/i);
+    expect(new Uint8Array(new X509Certificate(pem).raw)).toEqual(SELF_SIGNED_CERT_DER());
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(viewer).not.toBeInTheDocument());
+    expect(open).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: /Get certificate\?$/ })).toBeVisible();
+    expect(api.GetServerCert).toHaveBeenCalledOnce();
+  });
+
+  it("reports a legacy read failure without showing response details", async () => {
+    m("CallAsync").mockRejectedValue(publicReadUnsupported);
+    m("GetServerCert").mockRejectedValueOnce(new Error("raw legacy response"));
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    await user.click(await screen.findByRole("button", { name: "View or download certificate" }));
+    await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+    expect(await screen.findByText("Could not retrieve the certificate")).toBeVisible();
+    expect(screen.queryByText("raw legacy response")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retrieve certificate" })).toBeEnabled();
+    expect(api.GetServerCert).toHaveBeenCalledOnce();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it("rejects a legacy certificate with trailing bytes before offering a download", async () => {
+    m("CallAsync").mockRejectedValue(publicReadUnsupported);
+    const bytes = Buffer.concat([SELF_SIGNED_CERT_DER(), Buffer.from("unexpected trailing data")]);
+    m("GetServerCert").mockResolvedValueOnce({ Cert_bin: bytes.toString("base64") });
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    await user.click(await screen.findByRole("button", { name: "View or download certificate" }));
+    await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+    expect(await screen.findByText("Could not retrieve the certificate")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Download (PEM)" })).toBeNull();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it("downloads only the replacement certificate after the post-import refresh", async () => {
+    let finish!: (result: { Cert_bin: string }) => void;
+    m("CallAsync")
+      .mockResolvedValueOnce({ Cert_bin: SELF_SIGNED_CERT_B64 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    m("SetServerCert").mockResolvedValueOnce({});
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    const open = await screen.findByRole("button", { name: "View current certificate" });
+    expect(open).toBeEnabled();
+    const c = card("Server SSL certificate");
+    await user.upload(c.querySelector<HTMLInputElement>('input[type="file"]')!, pkcs12File());
+    await user.type(await within(c).findByLabelText("PKCS #12 archive password"), PKCS12_PASSWORD);
+    await user.click(within(c).getByRole("button", { name: "Import certificate" }));
+    await waitFor(() => expect(m("CallAsync")).toHaveBeenCalledTimes(2));
+    expect(open).toBeDisabled();
+    await user.click(open);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const replacement = new X509Certificate(
+      Buffer.from(m("SetServerCert").mock.calls[0][0].Cert_bin),
+    );
+    expect(replacement.raw.toString("base64")).not.toBe(SELF_SIGNED_CERT_B64);
+    await act(async () => finish({ Cert_bin: replacement.raw.toString("base64") }));
+    await user.click(open);
+    await user.click(screen.getByRole("button", { name: "Download (PEM)" }));
+    const [download] = vi.mocked(downloadBlob).mock.calls[0];
+    expect(new X509Certificate(await readPem(download)).fingerprint256).toBe(
+      replacement.fingerprint256,
+    );
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "waits for the post-regeneration refresh before offering legacy access (unsupported: %s)",
+    async (unsupported) => {
+      let rejectRefresh!: (e: unknown) => void;
+      m("CallAsync")
+        .mockRejectedValueOnce(publicReadUnsupported)
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              rejectRefresh = reject;
+            }),
+        );
+      m("RegenerateServerCert").mockResolvedValueOnce({});
+      const user = userEvent.setup();
+      render(<EncryptionNetwork />);
+
+      const open = await screen.findByRole("button", { name: "View or download certificate" });
+      await regenerate(user);
+      expect(open).toBeDisabled();
+      await user.click(open);
+      expect(screen.queryByRole("dialog", { name: /Get certificate\?$/ })).toBeNull();
+      await act(async () =>
+        rejectRefresh(unsupported ? publicReadUnsupported : new Error("Refresh timed out")),
+      );
+      if (!unsupported) {
+        expect(await screen.findByText("Refresh timed out", { exact: false })).toBeVisible();
+        expect(open).toBeDisabled();
+        expect(screen.queryByRole("dialog", { name: /Get certificate\?$/ })).toBeNull();
+        expect(api.GetServerCert).not.toHaveBeenCalled();
+        return;
+      }
+      m("GetServerCert").mockResolvedValueOnce({ Cert_bin: SELF_SIGNED_CERT_B64 });
+      await user.click(open);
+      await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+      const viewer = await screen.findByRole("dialog", { name: /^Certificate:/ });
+      await user.click(within(viewer).getByRole("button", { name: "Download (PEM)" }));
+      expect(downloadBlob).toHaveBeenCalledOnce();
+      expect(api.GetServerCert).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("ignores an older refresh while confirming legacy retrieval for the latest replacement", async () => {
+    let finishOlder!: (result: { Cert_bin: string }) => void;
+    m("CallAsync")
+      .mockRejectedValueOnce(publicReadUnsupported)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOlder = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(publicReadUnsupported);
+    m("RegenerateServerCert").mockResolvedValue({});
+    m("GetServerCert").mockResolvedValueOnce({ Cert_bin: SELF_SIGNED_CERT_B64 });
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    const open = await screen.findByRole("button", { name: "View or download certificate" });
+    await regenerate(user);
+    await regenerate(user);
+    await user.click(open);
+    await act(async () => finishOlder({ Cert_bin: SELF_SIGNED_CERT_B64 }));
+    await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+    expect(await screen.findByRole("dialog", { name: /^Certificate:/ })).toBeVisible();
+    expect(api.GetServerCert).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a pending legacy read after the warning is dismissed", async () => {
+    m("CallAsync").mockRejectedValue(publicReadUnsupported);
+    let finish!: (value: { Cert_bin: string; Key_bin: string }) => void;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    m("GetServerCert").mockReturnValueOnce(pending);
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    const open = await screen.findByRole("button", { name: "View or download certificate" });
+    await user.click(open);
+    await user.click(screen.getByRole("button", { name: "Retrieve certificate" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(open);
+    await act(async () => finish({ Cert_bin: SELF_SIGNED_CERT_B64, Key_bin: "fixture" }));
+    expect(screen.getByRole("dialog", { name: /Get certificate\?$/ })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: /^Certificate:/ })).not.toBeInTheDocument();
+    expect(api.GetServerCert).toHaveBeenCalledOnce();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it("explains the HTTPS requirement without requesting a legacy key pair on insecure pages", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    m("CallAsync").mockRejectedValueOnce(publicReadUnsupported);
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+
+    expect(await screen.findByText(/open the console over HTTPS/i)).toBeVisible();
+    const open = screen.getByRole("button", { name: "View or download certificate" });
+    expect(open).toBeDisabled();
+    await user.click(open);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+  });
+
+  it("checks the secure context at the point of legacy retrieval", async () => {
+    m("CallAsync").mockRejectedValueOnce(publicReadUnsupported);
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+    await user.click(await screen.findByRole("button", { name: "View or download certificate" }));
+    const retrieve = screen.getByRole("button", { name: "Retrieve certificate" });
+    vi.stubGlobal("isSecureContext", false);
+    await user.click(retrieve);
+    expect(api.GetServerCert).not.toHaveBeenCalled();
+  });
+
+  it("opens a patched server's public certificate even on an insecure page", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    m("CallAsync").mockResolvedValueOnce({ Cert_bin: SELF_SIGNED_CERT_B64 });
+    const user = userEvent.setup();
+    render(<EncryptionNetwork />);
+    await user.click(await screen.findByRole("button", { name: "View current certificate" }));
+    expect(screen.getByRole("dialog", { name: /^Certificate:/ })).toBeVisible();
     expect(api.GetServerCert).not.toHaveBeenCalled();
   });
 

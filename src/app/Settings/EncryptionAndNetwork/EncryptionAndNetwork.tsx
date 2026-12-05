@@ -33,6 +33,8 @@ import {
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { api } from "@app/utils/vpnrpc_settings";
 import { readServerPublicCertificate } from "@app/utils/serverCertificate";
+import { binToBytes } from "@app/utils/blob_utils";
+import { certificateBytesToDer } from "@app/utils/x509";
 import { extractPkcs12KeyPair, isPkcs12File } from "@app/utils/pkcs12";
 import { AppPage } from "@app/components/AppPage";
 import { CertificateModal } from "@app/CertificateViewer/CertificateViewer";
@@ -210,11 +212,19 @@ function useImportFile() {
 }
 
 const ServerCertCard: React.FunctionComponent = () => {
-  const [cert, setCert] = React.useState<Uint8Array | string | null>(null);
+  const [cert, setCert] = React.useState<string | null>(null);
   const [viewerError, setViewerError] = React.useState<string | null>(null);
+  const [publicReadUnsupported, setPublicReadUnsupported] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [loaded, setLoaded] = React.useState(false);
-  const [viewOpen, setViewOpen] = React.useState(false);
+  const [viewedCert, setViewedCert] = React.useState<Uint8Array | string | null>(null);
+  const publicRequest = React.useRef<object>();
+  const viewerTrigger = React.useRef<HTMLButtonElement>(null);
+  const [legacyRead, setLegacyRead] = React.useState<"confirm" | "loading" | "failed" | null>(null);
+  const legacyRequest = React.useRef<object>();
+  const readingLegacy = legacyRead === "loading";
+  const legacyTitle = React.useId();
+  const legacyDescription = React.useId();
 
   const [regenStep, setRegenStep] = React.useState<"edit" | "confirm" | null>(null);
   const [regenerating, setRegenerating] = React.useState(false);
@@ -234,22 +244,64 @@ const ServerCertCard: React.FunctionComponent = () => {
   const [pkcs12Password, setPkcs12Password] = React.useState("");
   const [importing, setImporting] = React.useState(false);
 
-  const load = React.useCallback(() => {
-    readServerPublicCertificate()
-      .then((certificate) => {
-        setCert(certificate);
-        setViewerError(null);
-      })
-      .catch((e) => {
-        setCert(null);
-        setViewerError(String(e));
-      })
-      .finally(() => setLoaded(true));
+  const load = React.useCallback(async () => {
+    const request = {};
+    publicRequest.current = request;
+    setCert(null);
+    setPublicReadUnsupported(false);
+    setViewerError(null);
+    try {
+      const certificate = await readServerPublicCertificate();
+      if (publicRequest.current !== request) return;
+      setCert(certificate);
+    } catch (e: unknown) {
+      if (publicRequest.current !== request) return;
+      const code = (e as Partial<VPN.JsonRpcException> | null)?.Error?.code;
+      const unsupported = code === 33 || String(code) === "33";
+      setViewerError(unsupported ? null : String(e));
+      setPublicReadUnsupported(unsupported);
+    }
+    setLoaded(true);
   }, []);
 
   React.useEffect(() => {
     load();
+    return () => {
+      publicRequest.current = undefined;
+      legacyRequest.current = undefined;
+    };
   }, [load]);
+
+  const dismissLegacyRead = () => {
+    legacyRequest.current = undefined;
+    setLegacyRead(null);
+  };
+
+  const readLegacyCertificate = async () => {
+    if (
+      !globalThis.isSecureContext ||
+      !publicReadUnsupported ||
+      !legacyRead ||
+      legacyRequest.current
+    )
+      return;
+    const request = {};
+    legacyRequest.current = request;
+    setLegacyRead("loading");
+    try {
+      // The response can include Key_bin. Only the certificate reaches the viewer.
+      const { Cert_bin } = await api.GetServerCert();
+      if (legacyRequest.current !== request) return;
+      const bytes = binToBytes(Cert_bin);
+      if (!bytes) throw new Error("Missing certificate");
+      setViewedCert(certificateBytesToDer(bytes));
+      setLegacyRead(null);
+    } catch {
+      if (legacyRequest.current === request) setLegacyRead("failed");
+    } finally {
+      if (legacyRequest.current === request) legacyRequest.current = undefined;
+    }
+  };
 
   const regenerate = () => {
     if (!confirmingRegen || regenerating || !validCommonName) return;
@@ -310,27 +362,39 @@ const ServerCertCard: React.FunctionComponent = () => {
     <Card isFullHeight>
       <CardTitle>Server SSL certificate</CardTitle>
       <CardBody>
-        {viewerError !== null && (
-          <Alert variant="warning" title="Public certificate unavailable" isInline>
-            {viewerError}
-          </Alert>
-        )}
-        {error && (
-          <Alert
-            variant="danger"
-            title="Certificate operation failed"
-            isInline
-            style={{ marginBlockEnd: "var(--pf-t--global--spacer--md)" }}
+        {(publicReadUnsupported || viewerError !== null || error) && (
+          <div
+            style={{
+              display: "grid",
+              gap: "var(--pf-t--global--spacer--md)",
+              marginBlockEnd: "var(--pf-t--global--spacer--md)",
+            }}
           >
-            {error}
-          </Alert>
+            {publicReadUnsupported && (
+              <Alert variant="info" title="Legacy certificate access" isInline>
+                {globalThis.isSecureContext
+                  ? "This server can send the private key along with the certificate."
+                  : "Open the console over HTTPS to retrieve this certificate. The server may also send its private key."}
+              </Alert>
+            )}
+            {viewerError !== null && (
+              <Alert variant="warning" title="Public certificate unavailable" isInline>
+                {viewerError}
+              </Alert>
+            )}
+            {error && (
+              <Alert variant="danger" title="Certificate operation failed" isInline>
+                {error}
+              </Alert>
+            )}
+          </div>
         )}
         {!loaded ? (
           <Bullseye>
             <Spinner size="lg" aria-label="Loading server certificate" />
           </Bullseye>
         ) : (
-          <Stack hasGutter>
+          <Stack hasGutter style={{ height: "auto" }}>
             <StackItem>
               <span
                 style={{
@@ -341,13 +405,23 @@ const ServerCertCard: React.FunctionComponent = () => {
               >
                 <Button
                   variant="secondary"
-                  onClick={() => setViewOpen(true)}
-                  isDisabled={cert === null}
+                  ref={viewerTrigger}
+                  onClick={() =>
+                    publicReadUnsupported ? setLegacyRead("confirm") : setViewedCert(cert)
+                  }
+                  isDisabled={
+                    importing ||
+                    regenerating ||
+                    (publicReadUnsupported ? !globalThis.isSecureContext : cert === null)
+                  }
                 >
-                  View current certificate
+                  {publicReadUnsupported
+                    ? "View or download certificate"
+                    : "View current certificate"}
                 </Button>
                 <Button
                   variant="secondary"
+                  style={{ whiteSpace: "normal" }}
                   onClick={() => {
                     setCn("");
                     setRegenStep("edit");
@@ -451,7 +525,62 @@ const ServerCertCard: React.FunctionComponent = () => {
         )}
       </CardBody>
 
-      <CertificateModal certBin={cert} isOpen={viewOpen} onClose={() => setViewOpen(false)} />
+      <Modal
+        variant={ModalVariant.small}
+        isOpen={legacyRead !== null}
+        onClose={dismissLegacyRead}
+        aria-labelledby={legacyTitle}
+        aria-describedby={legacyDescription}
+      >
+        <ModalHeader labelId={legacyTitle} title="Get certificate?" titleIconVariant="warning" />
+        <ModalBody>
+          <Stack hasGutter>
+            <StackItem>
+              <Content id={legacyDescription} component="p">
+                This server can send its TLS private key to your browser along with the certificate.
+                Only the public certificate can be downloaded here. Continue only in a trusted
+                browser.
+              </Content>
+            </StackItem>
+            {legacyRead === "failed" && (
+              <StackItem>
+                <Alert
+                  variant="danger"
+                  title="Could not retrieve the certificate"
+                  isInline
+                  isLiveRegion
+                >
+                  Try again or close this dialog.
+                </Alert>
+              </StackItem>
+            )}
+          </Stack>
+        </ModalBody>
+        <ModalFooter>
+          <Button
+            variant="primary"
+            isAriaDisabled={readingLegacy}
+            isLoading={readingLegacy}
+            onClick={(event) => {
+              if (event.detail <= 1) void readLegacyCertificate();
+            }}
+          >
+            Retrieve certificate
+          </Button>
+          <Button variant="link" autoFocus onClick={dismissLegacyRead}>
+            Cancel
+          </Button>
+        </ModalFooter>
+      </Modal>
+
+      <CertificateModal
+        certBin={viewedCert}
+        isOpen={viewedCert !== null}
+        onClose={() => {
+          setViewedCert(null);
+          requestAnimationFrame(() => viewerTrigger.current?.focus());
+        }}
+      />
 
       <Modal
         variant={ModalVariant.small}

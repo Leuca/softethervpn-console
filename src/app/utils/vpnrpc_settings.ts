@@ -13,6 +13,7 @@ const isTransientLoadFailure = (error: unknown): boolean => {
 };
 
 const canRetryRpcMethod = (method: string): boolean =>
+  method !== "GetServerCert" &&
   /^(Get|Enum|Is|Read|Check|Test|Query|List|Download|GetLinkStatus$)/.test(method);
 
 const admissionBusy = new Error("Gateway admission busy (HTTP 503). Try again later.");

@@ -35,5 +35,10 @@ it.each(["managed", "integrated"])(
     post.mockClear().mockRejectedValue(new TypeError("Failed to fetch"));
     await expect(api.CallAsync("SetServerCert", {})).rejects.toThrow("Failed to fetch");
     expect(post).toHaveBeenCalledOnce();
+
+    post.mockClear();
+    await expect(api.GetServerCert()).rejects.toThrow("Failed to fetch");
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(post.mock.calls[0][2]).method).toBe("GetServerCert");
   },
 );

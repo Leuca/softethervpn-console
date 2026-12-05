@@ -17,10 +17,11 @@
 
 ## Server compatibility
 
-- The server certificate viewer and the optional DDNS hostname check now use
-  the public-only `GetServerPublicCert` RPC. Without it, viewing is unavailable
-  and DDNS skips the optional regeneration prompt. Manual import and
-  regeneration still work.
+- The server certificate viewer and the optional DDNS hostname check use the
+  public-only `GetServerPublicCert` RPC. On servers that do not support it,
+  the viewer requires a secure browser context and warns that the legacy
+  response can also send the server private key to the browser. The downloaded PEM
+  contains only the public certificate. DDNS never uses the legacy read.
 - Editing hub source-IP access control requires `SetAcListIfCurrent`.
   Without it the rules remain readable. On supported servers, a conflicting
   save preserves both the server rules and the local draft; reopen the editor
