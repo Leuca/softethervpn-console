@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AnimationsProvider } from "@patternfly/react-core";
 import { createPrivateKey, webcrypto, X509Certificate } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -375,6 +376,48 @@ describe("Cascade", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([false, true])(
+    "focuses the reopened cascade editor after leaving the generator (animations: %s)",
+    async (hasAnimations) => {
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal("isSecureContext", true);
+      enumLink.mockResolvedValue({ LinkList: [] });
+      render(
+        <AnimationsProvider config={{ hasAnimations }}>
+          <Cascade hub="LOCAL" />
+        </AnimationsProvider>,
+      );
+      await screen.findByText("No cascade connections");
+      const newCascade = screen.getAllByRole("button", { name: "New cascade" })[0];
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(newCascade);
+        fireEvent.change(screen.getByLabelText("Authentication method"), {
+          target: { value: "3" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Generate certificate" }));
+        act(() => vi.runOnlyPendingTimers());
+        const generator = screen.getByRole("dialog", { name: "Generate certificate" });
+        fireEvent.click(within(generator).getByRole("button", { name: "Cancel" }));
+        act(() => vi.runOnlyPendingTimers());
+        expect(screen.getByRole("button", { name: "Generate certificate" })).toHaveFocus();
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(newCascade);
+        const reopened = screen.getByRole("dialog");
+        expect(within(reopened).getByLabelText("Authentication method")).toHaveDisplayValue(
+          "Anonymous",
+        );
+        act(() => vi.runOnlyPendingTimers());
+        expect(reopened).toContainElement(document.activeElement as HTMLElement);
+        expect(createLink).not.toHaveBeenCalled();
+        expect(setLink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     "Create",

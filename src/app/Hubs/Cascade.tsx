@@ -1103,7 +1103,6 @@ const AuthFields: React.FunctionComponent<{
                 variant="secondary"
                 icon={<PlusCircleIcon />}
                 ref={generatorRef}
-                id={`${idPrefix}-generate-certificate`}
                 isDisabled={submitting || openingPkcs12}
                 onClick={onGenerate}
               >
@@ -1734,7 +1733,6 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       <Modal
         variant={ModalVariant.small}
         isOpen={createOpen && !subModalOpen}
-        elementToFocus={restoreGeneratorFocus.current ? "#link-generate-certificate" : undefined}
         onClose={() => !submitting && dismissCreate()}
       >
         <ModalHeader title="New cascade connection" />
@@ -1839,7 +1837,6 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       <Modal
         variant={ModalVariant.medium}
         isOpen={edit !== null && !subModalOpen}
-        elementToFocus={restoreGeneratorFocus.current ? "#edit-generate-certificate" : undefined}
         onClose={() => !submitting && dismissEdit()}
       >
         <ModalHeader
