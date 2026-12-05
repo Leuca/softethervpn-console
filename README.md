@@ -14,6 +14,17 @@ Before deploying, review the [support](docs/SUPPORT.md) and
 [2.0.0 release notes](RELEASE_NOTES_2.0.0.md) cover upgrading and rolling
 back from 1.0.0.
 
+## Screenshots
+
+**Managed dashboard.** Switch between connected VPN servers without signing out.
+
+![SoftEther VPN Console dashboard with the connection menu open and two sample servers listed.](docs/screenshots/managed-dashboard.png)
+
+**VPN user certificate generation.** Generate a self-signed identity in the browser
+and download it as a ZIP containing a password-protected PKCS #12 file.
+
+![Certificate generator with PKCS #12 selected and Download ZIP ready.](docs/screenshots/certificate-zip.png)
+
 ## Releases
 
 [GitHub releases](https://github.com/Leuca/softethervpn-console/releases) provide
