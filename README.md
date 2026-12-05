@@ -11,8 +11,9 @@ TypeScript 5 / react-router 7).
 
 Before deploying, review the [support](docs/SUPPORT.md) and
 [versioning](docs/VERSIONING.md) policies. The
-[2.0.0 release notes](RELEASE_NOTES_2.0.0.md) cover upgrading and rolling
-back from 1.0.0.
+[2.1.0 release notes](RELEASE_NOTES_2.1.0.md) cover what's new, upgrades, and
+rollback. When upgrading from 1.0.0, also read the
+[2.0.0 release notes](RELEASE_NOTES_2.0.0.md).
 
 ## Screenshots
 
