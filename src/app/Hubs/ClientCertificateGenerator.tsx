@@ -153,13 +153,7 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
   };
 
   return (
-    <Modal
-      isOpen
-      variant={ModalVariant.small}
-      onClose={dismiss}
-      aria-labelledby={id}
-      elementToFocus="[data-certificate-name]"
-    >
+    <Modal isOpen variant={ModalVariant.small} onClose={dismiss} aria-labelledby={id}>
       <ModalHeader title="Generate certificate" labelId={id} />
       <ModalBody>
         <FormErrorAlert title="Certificate operation failed" error={error} />
@@ -322,7 +316,7 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
             <FormGroup label="Common name" fieldId={`${id}-name`} isRequired>
               <TextInput
                 id={`${id}-name`}
-                data-certificate-name
+                autoFocus
                 value={commonName}
                 isDisabled={busy}
                 isRequired

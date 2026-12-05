@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { downloadBlob } from "@app/utils/blob_utils";
 import { Cascade } from "./Cascade";
+import * as clientCertificate from "@app/utils/clientCertificate";
 import * as pkcs12 from "@app/utils/pkcs12";
 import { CASCADE_PKCS12_ARCHIVE, PKCS12_ARCHIVE, PKCS12_PASSWORD } from "@app/utils/pkcs12.fixture";
 import { api } from "@app/utils/vpnrpc_settings";
@@ -348,6 +349,32 @@ describe("Cascade", () => {
       });
     },
   );
+
+  it("keeps focus on the generated certificate when the modal focus timer fires late", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("isSecureContext", true);
+    enumLink.mockResolvedValue({ LinkList: [] });
+    render(<Cascade hub="LOCAL" />);
+    await screen.findByText("No cascade connections");
+    fireEvent.click(screen.getAllByRole("button", { name: "New cascade" })[0]);
+    fireEvent.change(screen.getByLabelText("Authentication method"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "cascade-user" } });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Generate certificate" }));
+      expect(screen.getByLabelText(/^Common name/)).toHaveFocus();
+      const generate = vi.spyOn(clientCertificate, "generateClientCertificate");
+      fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+      await act(async () => {
+        await generate.mock.results[0].value;
+      });
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByLabelText("Generated certificate")).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([
     "Create",
