@@ -1,7 +1,7 @@
 import * as React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClusterConfig } from "./ClusterConfiguration";
 import { api } from "@app/utils/vpnrpc_settings";
 
@@ -22,11 +22,11 @@ const member = {
   PublicIp_ip: "203.0.113.5",
   ControllerName_str: "ctrl.example.com",
   ControllerPort_u32: 443,
-  MemberPasswordPlaintext_str: "secret",
 };
 
 describe("ClusterConfig", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
 
   it("shows the current mode and standalone selection on load", async () => {
     getFarm.mockResolvedValue(standalone);
@@ -75,6 +75,7 @@ describe("ClusterConfig", () => {
 
     render(<ClusterConfig />);
     await screen.findByText("Cluster Member Server");
+    await user.type(screen.getByLabelText("Administration password"), "fixture-password");
 
     await user.click(screen.getByRole("button", { name: "Save Changes" }));
     await user.click(await screen.findByRole("button", { name: "Save and restart" }));
@@ -85,6 +86,41 @@ describe("ClusterConfig", () => {
     expect(sent.Ports_u32).toEqual([443, 992]);
     expect(sent.NumPort_u32).toBe(2);
     expect(sent.ControllerName_str).toBe("ctrl.example.com");
+    expect(sent.MemberPasswordPlaintext_str).toBe("fixture-password");
+  });
+
+  it("allows password-free member edits on insecure pages without echoing a returned password", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    getFarm.mockResolvedValue({ ...member, MemberPasswordPlaintext_str: "unexpected" });
+    setFarm.mockResolvedValue({});
+    const user = userEvent.setup();
+    render(<ClusterConfig />);
+    expect(await screen.findByText(/open the console over HTTPS/i)).toBeVisible();
+    expect(screen.queryByLabelText("Administration password")).toBeNull();
+    const weight = screen.getByLabelText("Standard ratio in cluster");
+    await user.clear(weight);
+    await user.type(weight, "75");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await user.click(await screen.findByRole("button", { name: "Save and restart" }));
+    expect(setFarm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        Weight_u32: 75,
+        MemberPasswordPlaintext_str: "",
+      }),
+    );
+  });
+
+  it("does not submit a staged controller password if confirmation is insecure", async () => {
+    getFarm.mockResolvedValue(member);
+    const user = userEvent.setup();
+    render(<ClusterConfig />);
+    await user.type(await screen.findByLabelText("Administration password"), "fixture-password");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    const confirm = await screen.findByRole("button", { name: "Save and restart" });
+    vi.stubGlobal("isSecureContext", false);
+    await user.click(confirm);
+    expect(await screen.findByText(/No changes were sent/)).toBeVisible();
+    expect(setFarm).not.toHaveBeenCalled();
   });
 
   it("disables Save while a member field is invalid", async () => {

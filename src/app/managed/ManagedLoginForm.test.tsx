@@ -14,9 +14,19 @@ const loginMock = login as unknown as Mock;
 
 describe("ManagedLoginForm", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     window.localStorage.clear();
+  });
+
+  it("does not offer a login or autofill target on an insecure page", () => {
+    vi.stubGlobal("isSecureContext", false);
+    render(<ManagedLoginForm onLogin={vi.fn()} />);
+    expect(screen.getByText(/open the console over HTTPS/i)).toBeVisible();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(loginMock).not.toHaveBeenCalled();
   });
 
   it("submits the selected server and reports the authenticated session", async () => {

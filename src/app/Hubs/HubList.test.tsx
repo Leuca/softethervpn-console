@@ -2,7 +2,7 @@ import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HubList } from "./HubList";
 import { api } from "@app/utils/vpnrpc_settings";
 
@@ -54,6 +54,21 @@ function renderList() {
 }
 
 describe("HubList", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("cannot create a hub with an administrator password on an insecure page", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    enumHub.mockResolvedValue({ HubList: [defaultHub] });
+    const user = userEvent.setup();
+    renderList();
+    await screen.findByText("DEFAULT");
+    await user.click(screen.getByRole("button", { name: /create virtual hub/i }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/open the console over HTTPS/i)).toBeVisible();
+    expect(dialog.queryByLabelText("Administrator password")).toBeNull();
+    expect(dialog.getByRole("button", { name: "Create" })).toBeDisabled();
+    expect(createHub).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     serverState.info = { ServerType_u32: 0 };

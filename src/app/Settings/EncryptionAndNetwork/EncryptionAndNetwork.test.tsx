@@ -315,7 +315,9 @@ describe("EncryptionNetwork", () => {
     const user = userEvent.setup();
     render(<EncryptionNetwork />);
 
-    expect(await screen.findByText(/open the console over HTTPS/i)).toBeVisible();
+    expect(
+      await within(card("Server SSL certificate")).findByText(/open the console over HTTPS/i),
+    ).toBeVisible();
     const open = screen.getByRole("button", { name: "View or download certificate" });
     expect(open).toBeDisabled();
     await user.click(open);
@@ -342,6 +344,16 @@ describe("EncryptionNetwork", () => {
     await user.click(await screen.findByRole("button", { name: "View current certificate" }));
     expect(screen.getByRole("dialog", { name: /^Certificate:/ })).toBeVisible();
     expect(api.GetServerCert).not.toHaveBeenCalled();
+  });
+
+  it("does not offer server password changes on insecure pages", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    render(<EncryptionNetwork />);
+    const pw = within(card("Server administrator password"));
+    expect(await pw.findByText(/open the console over HTTPS/i)).toBeVisible();
+    expect(pw.queryByLabelText("New password")).toBeNull();
+    expect(pw.queryByRole("button", { name: "Change password" })).toBeNull();
+    expect(api.SetServerPassword).not.toHaveBeenCalled();
   });
 
   it("changes the administrator password once the confirmation matches", async () => {

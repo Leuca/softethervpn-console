@@ -24,6 +24,7 @@ import {
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { api } from "@app/utils/vpnrpc_settings";
 import { AppPage } from "@app/components/AppPage";
+import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { mode_to_string } from "@app/utils/string_utils";
 
 // Changing farm settings restarts the server; wait, then poll until it is back
@@ -93,7 +94,7 @@ const ClusterConfig: React.FunctionComponent = () => {
           controllerPort: response.ControllerPort_u32 || DEFAULT_CONTROLLER_PORT,
           // GetFarmSetting never returns the member password; blank means the
           // server keeps the current one (SiSetServerType ignores a zero hash).
-          password: response.MemberPasswordPlaintext_str ?? "",
+          password: "",
         });
       }),
     [resetForm],
@@ -160,6 +161,18 @@ const ClusterConfig: React.FunctionComponent = () => {
 
   const apply = () => {
     if (!form) {
+      return;
+    }
+    if (
+      form.mode === VPN.VpnRpcServerType.FarmMember &&
+      form.password &&
+      !globalThis.isSecureContext
+    ) {
+      setConfirmOpen(false);
+      setField("password", "");
+      setError(
+        "No changes were sent. Open the console over HTTPS to enter the controller password.",
+      );
       return;
     }
     setSaving(true);
@@ -390,24 +403,28 @@ const ClusterConfig: React.FunctionComponent = () => {
                 />
               </FormGroup>
 
-              <FormGroup label="Administration password" fieldId="cluster-password">
-                <TextInput
-                  type="password"
-                  id="cluster-password"
-                  value={form.password}
-                  onChange={(_event, value) => setField("password", value)}
-                  placeholder="Leave blank to keep the current password"
-                  aria-label="Administration password"
-                />
-                <FormHelperText>
-                  <HelperText>
-                    <HelperTextItem>
-                      Must match an administrator password on the controller. Leave blank to keep
-                      the current one.
-                    </HelperTextItem>
-                  </HelperText>
-                </FormHelperText>
-              </FormGroup>
+              {!globalThis.isSecureContext ? (
+                <AdminPasswordNotice />
+              ) : (
+                <FormGroup label="Administration password" fieldId="cluster-password">
+                  <TextInput
+                    type="password"
+                    id="cluster-password"
+                    value={form.password}
+                    onChange={(_event, value) => setField("password", value)}
+                    placeholder="Leave blank to keep the current password"
+                    aria-label="Administration password"
+                  />
+                  <FormHelperText>
+                    <HelperText>
+                      <HelperTextItem>
+                        Must match an administrator password on the controller. Leave blank to keep
+                        the current one.
+                      </HelperTextItem>
+                    </HelperText>
+                  </FormHelperText>
+                </FormGroup>
+              )}
             </>
           )}
         </Form>

@@ -26,6 +26,14 @@ either console mode requires a server that supports `SetAcListIfCurrent`.
 Stock servers remain readable. A conflict keeps the local edits visible but read-only;
 close and reopen the editor to review the latest rules before reapplying them.
 
+Managed login and administrator password entry require a secure browser
+context, including the controller password in cluster member settings.
+Other member settings can be saved without replacing that password.
+In integrated mode, SoftEther already enforces
+HTTPS before authenticating the browser or serving the console. For remote
+access in managed mode, enforce HTTPS at the reverse proxy in front of the
+HTTP gateway. Trusted loopback development remains available.
+
 The server certificate viewer and the DDNS rename check prefer the native
 `GetServerPublicCert` RPC in both modes. If the server reports it is
 unsupported, the viewer requires a secure browser context and explicit

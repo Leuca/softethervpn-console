@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { fromEvent } from "file-selector";
 import { useEditorDismiss } from "@app/managed/pendingDrafts";
 import { usePendingDraft, useDraftState } from "@app/managed/pendingDrafts";
@@ -87,6 +88,7 @@ const AdminPasswordCard: React.FunctionComponent = () => {
   const canChange = password !== "" && confirm !== "" && confirm === password;
 
   const change = () => {
+    if (!globalThis.isSecureContext || !canChange) return;
     api
       .SetServerPassword(new VPN.VpnRpcSetPassword({ PlainTextPassword_str: password }))
       .then(() => {
@@ -112,37 +114,41 @@ const AdminPasswordCard: React.FunctionComponent = () => {
             style={{ marginBlockEnd: "var(--pf-t--global--spacer--md)" }}
           />
         )}
-        <Form>
-          <FormGroup label="New password" fieldId="admin-pw">
-            <TextInput
-              type="password"
-              id="admin-pw"
-              value={password}
-              onChange={(_e, v) => setPassword(v)}
-              aria-label="New password"
-            />
-          </FormGroup>
-          <FormGroup label="Confirm password" fieldId="admin-pw2">
-            <TextInput
-              type="password"
-              id="admin-pw2"
-              value={confirm}
-              onChange={(_e, v) => setConfirm(v)}
-              validated={mismatch ? "error" : "default"}
-              aria-label="Confirm password"
-            />
-            {mismatch && (
-              <FormHelperText>
-                <HelperText>
-                  <HelperTextItem variant="error">The passwords do not match.</HelperTextItem>
-                </HelperText>
-              </FormHelperText>
-            )}
-          </FormGroup>
-          <Button variant="primary" onClick={change} isDisabled={!canChange}>
-            Change password
-          </Button>
-        </Form>
+        {!globalThis.isSecureContext ? (
+          <AdminPasswordNotice />
+        ) : (
+          <Form>
+            <FormGroup label="New password" fieldId="admin-pw">
+              <TextInput
+                type="password"
+                id="admin-pw"
+                value={password}
+                onChange={(_e, v) => setPassword(v)}
+                aria-label="New password"
+              />
+            </FormGroup>
+            <FormGroup label="Confirm password" fieldId="admin-pw2">
+              <TextInput
+                type="password"
+                id="admin-pw2"
+                value={confirm}
+                onChange={(_e, v) => setConfirm(v)}
+                validated={mismatch ? "error" : "default"}
+                aria-label="Confirm password"
+              />
+              {mismatch && (
+                <FormHelperText>
+                  <HelperText>
+                    <HelperTextItem variant="error">The passwords do not match.</HelperTextItem>
+                  </HelperText>
+                </FormHelperText>
+              )}
+            </FormGroup>
+            <Button variant="primary" onClick={change} isDisabled={!canChange}>
+              Change password
+            </Button>
+          </Form>
+        )}
       </CardBody>
     </Card>
   );

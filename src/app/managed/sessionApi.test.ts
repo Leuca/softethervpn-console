@@ -47,12 +47,29 @@ describe("managed session API", () => {
     expect(fetchMock).toHaveBeenCalledWith("/login", {
       credentials: "same-origin",
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
     });
     expect(session).not.toHaveProperty("password");
+  });
+
+  it("does not send credentials from an insecure context", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      login({
+        host: "vpn.example",
+        port: 443,
+        hub: "OPS",
+        password: "secret",
+        allowSelfSigned: true,
+      }),
+    ).rejects.toThrow("HTTPS");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("posts logout without a body", async () => {

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { useDraftState, usePendingDraft } from "@app/managed/pendingDrafts";
 import {
   Alert,
@@ -61,7 +62,7 @@ const Properties: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
     setConfig((prev) => (prev ? { ...prev, [key]: value } : prev));
 
   const save = () => {
-    if (!config) {
+    if (!config || (newPassword && !globalThis.isSecureContext)) {
       return;
     }
     setSaving(true);
@@ -144,16 +145,20 @@ const Properties: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                 onChange={(_event, checked) => setField("NoEnum_bool", checked)}
               />
             </FormGroup>
-            <FormGroup label="New admin password" fieldId="hub-password">
-              <TextInput
-                type="password"
-                id="hub-password"
-                value={newPassword}
-                onChange={(_event, value) => setNewPassword(value)}
-                placeholder="Leave blank to keep the current password"
-                aria-label="New admin password"
-              />
-            </FormGroup>
+            {!globalThis.isSecureContext ? (
+              <AdminPasswordNotice />
+            ) : (
+              <FormGroup label="New admin password" fieldId="hub-password">
+                <TextInput
+                  type="password"
+                  id="hub-password"
+                  value={newPassword}
+                  onChange={(_event, value) => setNewPassword(value)}
+                  placeholder="Leave blank to keep the current password"
+                  aria-label="New admin password"
+                />
+              </FormGroup>
+            )}
           </Form>
           <section>
             <Content component="h2">Related hub settings</Content>

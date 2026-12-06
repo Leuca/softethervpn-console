@@ -62,6 +62,7 @@ const postJson = <T>(path: string, body?: unknown): Promise<T> =>
       ? { method: "POST" }
       : {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
           },
@@ -74,8 +75,10 @@ export const getSession = async (id = connectionId): Promise<ManagedSession> =>
     ? requestJson<ManagedSession>(`${connectionPath(id)}/session`, { cache: "no-store" })
     : { authenticated: false };
 
-export const login = (payload: ManagedLoginPayload): Promise<ManagedSession> =>
-  postJson<ManagedSession>("/login", payload);
+export const login = async (payload: ManagedLoginPayload): Promise<ManagedSession> => {
+  if (!globalThis.isSecureContext) throw new Error("Administrator login requires HTTPS.");
+  return postJson<ManagedSession>("/login", payload);
+};
 
 export const logout = async (): Promise<void> => {
   if (!connectionId) throw new Error("No managed connection selected.");

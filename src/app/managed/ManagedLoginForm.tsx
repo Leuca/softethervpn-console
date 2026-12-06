@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { usePendingDraft } from "@app/managed/pendingDrafts";
 import {
   ActionGroup,
@@ -130,7 +131,7 @@ const clearLoginHints = (): void => {
   }
 };
 
-const ManagedLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLogin }) => {
+const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLogin }) => {
   const [initialHints] = React.useState(loadLoginHints);
   const [hubLogin, setHubLogin] = React.useState(Boolean(initialHints?.hub.trim()));
   const [hubDraft, setHubDraft] = React.useState(initialHints?.hub ?? "");
@@ -479,4 +480,5 @@ const ManagedLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLo
   );
 };
 
-export { ManagedLoginForm };
+export const ManagedLoginForm = (props: ManagedLoginFormProps) =>
+  globalThis.isSecureContext ? <SecureLoginForm {...props} /> : <AdminPasswordNotice />;

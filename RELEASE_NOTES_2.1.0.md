@@ -17,6 +17,9 @@
 
 ## Server compatibility
 
+- Managed login, Virtual Hub creation, and administrator password entry
+  require a secure browser context. This includes entering the controller
+  password on a cluster member. Use HTTPS for remote access.
 - The server certificate viewer and the optional DDNS hostname check use the
   public-only `GetServerPublicCert` RPC. On servers that do not support it,
   the viewer requires a secure browser context and warns that the legacy

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { useEditorDismiss } from "@app/managed/pendingDrafts";
 import { useNavigate } from "react-router-dom";
 import {
@@ -89,10 +90,11 @@ const HubList: React.FunctionComponent = () => {
   };
 
   const passwordsMatch = password === confirm;
-  const canCreate = !hideAdminOnly && name.trim().length > 0 && passwordsMatch;
+  const canCreate =
+    globalThis.isSecureContext && !hideAdminOnly && name.trim().length > 0 && passwordsMatch;
 
   const create = () => {
-    if (hideAdminOnly) {
+    if (!canCreate) {
       return;
     }
     // A standalone server (ServerType 0) only has standalone hubs; on a cluster
@@ -266,41 +268,45 @@ const HubList: React.FunctionComponent = () => {
         <ModalHeader title="Create Virtual Hub" />
         <ModalBody>
           <FormErrorAlert error={error} title="Hub operation failed" />
-          <Form>
-            <FormGroup label="Virtual Hub name" isRequired fieldId="hub-name">
-              <TextInput
-                isRequired
-                id="hub-name"
-                value={name}
-                onChange={(_event, value) => setName(value)}
-                aria-label="Virtual Hub name"
-              />
-            </FormGroup>
-            <FormGroup label="Administrator password" fieldId="hub-password">
-              <TextInput
-                type="password"
-                id="hub-password"
-                value={password}
-                onChange={(_event, value) => setPassword(value)}
-                aria-label="Administrator password"
-              />
-            </FormGroup>
-            <FormGroup label="Confirm password" fieldId="hub-confirm">
-              <TextInput
-                type="password"
-                id="hub-confirm"
-                value={confirm}
-                onChange={(_event, value) => setConfirm(value)}
-                validated={passwordsMatch ? "default" : "error"}
-                aria-label="Confirm password"
-              />
-              {!passwordsMatch && (
-                <HelperText>
-                  <HelperTextItem variant="error">Passwords do not match.</HelperTextItem>
-                </HelperText>
-              )}
-            </FormGroup>
-          </Form>
+          {!globalThis.isSecureContext ? (
+            <AdminPasswordNotice />
+          ) : (
+            <Form>
+              <FormGroup label="Virtual Hub name" isRequired fieldId="hub-name">
+                <TextInput
+                  isRequired
+                  id="hub-name"
+                  value={name}
+                  onChange={(_event, value) => setName(value)}
+                  aria-label="Virtual Hub name"
+                />
+              </FormGroup>
+              <FormGroup label="Administrator password" fieldId="hub-password">
+                <TextInput
+                  type="password"
+                  id="hub-password"
+                  value={password}
+                  onChange={(_event, value) => setPassword(value)}
+                  aria-label="Administrator password"
+                />
+              </FormGroup>
+              <FormGroup label="Confirm password" fieldId="hub-confirm">
+                <TextInput
+                  type="password"
+                  id="hub-confirm"
+                  value={confirm}
+                  onChange={(_event, value) => setConfirm(value)}
+                  validated={passwordsMatch ? "default" : "error"}
+                  aria-label="Confirm password"
+                />
+                {!passwordsMatch && (
+                  <HelperText>
+                    <HelperTextItem variant="error">Passwords do not match.</HelperTextItem>
+                  </HelperText>
+                )}
+              </FormGroup>
+            </Form>
+          )}
         </ModalBody>
         <ModalFooter>
           <Button

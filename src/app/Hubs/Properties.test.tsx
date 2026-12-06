@@ -1,7 +1,7 @@
 import * as React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Mock, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Properties } from "./Properties";
 import { PendingDraftsProvider } from "@app/managed/pendingDrafts";
 import { api } from "@app/utils/vpnrpc_settings";
@@ -55,6 +55,7 @@ const hubConfig = {
 };
 
 describe("Properties", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     vi.clearAllMocks();
     serverUser = "Administrator";
@@ -120,25 +121,33 @@ describe("Properties", () => {
     expect(getHub.mock.calls[0][0]).toMatchObject({ HubName_str: "DEFAULT" });
   });
 
-  it("saves changes and keeps the password when the field is blank", async () => {
-    getHub.mockResolvedValue({ ...hubConfig });
-    setHub.mockResolvedValue({});
-    const user = userEvent.setup();
+  it.each([true, false])(
+    "saves non-password changes without sending a password (secure: %s)",
+    async (secure) => {
+      vi.stubGlobal("isSecureContext", secure);
+      getHub.mockResolvedValue({ ...hubConfig });
+      setHub.mockResolvedValue({});
+      const user = userEvent.setup();
 
-    render(<Properties hub="DEFAULT" />);
-    const maxSession = await screen.findByLabelText("Max sessions");
-    await user.clear(maxSession);
-    await user.type(maxSession, "5");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+      render(<Properties hub="DEFAULT" />);
+      const maxSession = await screen.findByLabelText("Max sessions");
+      if (!secure) {
+        expect(screen.getByText(/open the console over HTTPS/i)).toBeVisible();
+        expect(screen.queryByLabelText("New admin password")).toBeNull();
+      }
+      await user.clear(maxSession);
+      await user.type(maxSession, "5");
+      await user.click(screen.getByRole("button", { name: "Save" }));
 
-    const sent = setHub.mock.calls[0][0];
-    expect(sent.HubName_str).toBe("DEFAULT");
-    expect(sent.MaxSession_u32).toBe(5);
-    // whole object round-tripped so online/type survive
-    expect(sent.HubType_u32).toBe(0);
-    // password not changed -> key omitted
-    expect(Object.prototype.hasOwnProperty.call(sent, "AdminPasswordPlainText_str")).toBe(false);
-  });
+      const sent = setHub.mock.calls[0][0];
+      expect(sent.HubName_str).toBe("DEFAULT");
+      expect(sent.MaxSession_u32).toBe(5);
+      // whole object round-tripped so online/type survive
+      expect(sent.HubType_u32).toBe(0);
+      // password not changed -> key omitted
+      expect(Object.prototype.hasOwnProperty.call(sent, "AdminPasswordPlainText_str")).toBe(false);
+    },
+  );
 
   it("sends a new password when one is entered", async () => {
     getHub.mockResolvedValue({ ...hubConfig });

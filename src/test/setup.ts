@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom";
 import { vi } from "vitest";
 
+// jsdom does not expose the secure-context flag for its default localhost URL.
+Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+
 // Mock CSS imports
 Object.defineProperty(window, "matchMedia", {
   writable: true,
