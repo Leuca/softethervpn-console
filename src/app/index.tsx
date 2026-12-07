@@ -45,7 +45,7 @@ const App: React.FunctionComponent = () => (
   <ThemeProvider>
     <PendingDraftsProvider>
       <RouteDraftGuard />
-      {consoleMode === "managed" ? (
+      {consoleMode !== "integrated" ? (
         <ManagedSessionGate>
           <ServerProvider>
             <AppShell />

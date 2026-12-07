@@ -1,8 +1,8 @@
-import { forgetPosition, positionPrefix, validId } from "./connection";
+import { forgetPosition, positionPrefix, storageNamespace, validId } from "./connection";
 import { getSession, ManagedSession } from "./sessionApi";
 
 export type Connection = Extract<ManagedSession, { authenticated: true }>;
-export const directoryPrefix = "softether-vpn-console.connection.";
+export const directoryPrefix = storageNamespace + ".connection.";
 
 export const forgetUnindexedPositions = () => {
   try {

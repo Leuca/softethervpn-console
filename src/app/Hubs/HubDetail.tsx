@@ -15,6 +15,7 @@ import { SecureNAT } from "@app/Hubs/SecureNAT";
 import { HubLogs } from "@app/Hubs/HubLogs";
 import { HubTables } from "@app/Hubs/HubTables";
 import { useServer } from "@app/ServerContext";
+import { consoleMode } from "@app/consoleMode";
 
 /**
  * Management views for a single Virtual Hub, laid out as tabs.
@@ -43,6 +44,7 @@ const bridgeUnsupportedTabKeys = new Set([
 ]);
 
 const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
+  const isDemo = consoleMode === "demo";
   const { hideNonCluster, isBridgeMode } = useServer();
   const activeTabRef = React.useRef<HTMLButtonElement>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -50,6 +52,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
   const activeTab =
     tabParam &&
     hubTabKeys.has(tabParam) &&
+    (!isDemo || ["users", "status", "sessions", "accesslist", "cascade"].includes(tabParam)) &&
     !(hideNonCluster && tabParam === "securenat") &&
     !(isBridgeMode && bridgeUnsupportedTabKeys.has(tabParam))
       ? tabParam
@@ -156,13 +159,15 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
           >
             <Sessions hub={name} />
           </Tab>
-          <Tab
-            ref={selectedTabRef("tables")}
-            eventKey="tables"
-            title={<TabTitleText>Tables</TabTitleText>}
-          >
-            <HubTables hub={name} />
-          </Tab>
+          {!isDemo && (
+            <Tab
+              ref={selectedTabRef("tables")}
+              eventKey="tables"
+              title={<TabTitleText>Tables</TabTitleText>}
+            >
+              <HubTables hub={name} />
+            </Tab>
+          )}
           <Tab
             ref={selectedTabRef("cascade")}
             eventKey="cascade"
@@ -170,7 +175,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
           >
             <Cascade hub={name} />
           </Tab>
-          {!isBridgeMode && (
+          {!isDemo && !isBridgeMode && (
             <Tab
               ref={selectedTabRef("properties")}
               eventKey="properties"
@@ -188,7 +193,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
               <Users key={name} hub={name} />
             </Tab>
           )}
-          {!isBridgeMode && (
+          {!isDemo && !isBridgeMode && (
             <Tab
               ref={selectedTabRef("groups")}
               eventKey="groups"
@@ -206,7 +211,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
               <AccessList hub={name} />
             </Tab>
           )}
-          {!hideNonCluster && (
+          {!isDemo && !hideNonCluster && (
             <Tab
               ref={selectedTabRef("securenat")}
               eventKey="securenat"
@@ -215,7 +220,7 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
               <SecureNAT hub={name} />
             </Tab>
           )}
-          {!isBridgeMode && (
+          {!isDemo && !isBridgeMode && (
             <Tab
               ref={selectedTabRef("certificates")}
               eventKey="certificates"
@@ -224,14 +229,16 @@ const HubDetail: React.FunctionComponent<{ name: string }> = ({ name }) => {
               <HubCertificates hub={name} />
             </Tab>
           )}
-          <Tab
-            ref={selectedTabRef("logs")}
-            eventKey="logs"
-            title={<TabTitleText>Logs</TabTitleText>}
-          >
-            <HubLogs hub={name} />
-          </Tab>
-          {!isBridgeMode && (
+          {!isDemo && (
+            <Tab
+              ref={selectedTabRef("logs")}
+              eventKey="logs"
+              title={<TabTitleText>Logs</TabTitleText>}
+            >
+              <HubLogs hub={name} />
+            </Tab>
+          )}
+          {!isDemo && !isBridgeMode && (
             <Tab
               ref={selectedTabRef("radius")}
               eventKey="radius"

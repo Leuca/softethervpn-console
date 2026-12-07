@@ -36,6 +36,7 @@ import { ScrollableTable } from "@app/components/ScrollableTable";
 import { PlusCircleIcon } from "@patternfly/react-icons";
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { api } from "@app/utils/vpnrpc_settings";
+import { consoleMode } from "@app/consoleMode";
 import { FormErrorAlert } from "@app/components/FormErrorAlert";
 import { CertificateModal } from "@app/CertificateViewer/CertificateViewer";
 import { SecurityPolicyModal } from "@app/Hubs/SecurityPolicyModal";
@@ -557,6 +558,12 @@ type StatusLabel = { text: string; color: "green" | "grey" | "red" | "blue" };
 // A cascade is offline (administratively down), connected, retrying after an
 // error, or connecting. LastError_u32 is a SoftEther error code (0 = none).
 const linkStatus = (l: VPN.VpnRpcEnumLinkItem): StatusLabel => {
+  if (consoleMode === "demo") {
+    if (l.Online_bool && !l.Connected_bool) return { text: "Hub offline", color: "grey" };
+    return l.Online_bool
+      ? { text: "Online (simulated)", color: "blue" }
+      : { text: "Offline", color: "grey" };
+  }
   if (!l.Online_bool) {
     return { text: "Offline", color: "grey" };
   }
@@ -1310,7 +1317,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
   }, [load]);
 
   const linkTransitionKey =
-    links === null
+    consoleMode === "demo" || links === null
       ? null
       : links
           .filter(linkIsTransitioning)
@@ -1461,7 +1468,9 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
 
   const statusName = status?.name ?? null;
   const statusTransitionKey =
-    status?.status?.Connected_bool === false ? `${hub}:${status.name}` : null;
+    consoleMode !== "demo" && status?.status?.Connected_bool === false
+      ? `${hub}:${status.name}`
+      : null;
   const refreshStatusTransition = React.useCallback(
     () => (statusName === null ? Promise.resolve(true) : loadStatus(statusName)),
     [loadStatus, statusName],
@@ -1672,7 +1681,7 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
             <Tr>
               <Th>Setting name</Th>
               <Th>Status</Th>
-              <Th>Established</Th>
+              {consoleMode !== "demo" && <Th>Established</Th>}
               <Th>Destination server</Th>
               <Th>Destination hub</Th>
               <Th screenReaderText="Actions" />
@@ -1689,9 +1698,11 @@ const Cascade: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                       {st.text}
                     </Label>
                   </Td>
-                  <Td dataLabel="Established">
-                    {l.Connected_bool ? formatOptionalDate(l.ConnectedTime_dt, "-") : "-"}
-                  </Td>
+                  {consoleMode !== "demo" && (
+                    <Td dataLabel="Established">
+                      {l.Connected_bool ? formatOptionalDate(l.ConnectedTime_dt, "-") : "-"}
+                    </Td>
+                  )}
                   <Td dataLabel="Destination server">{l.Hostname_str}</Td>
                   <Td dataLabel="Destination hub">{l.TargetHubName_str}</Td>
                   <Td isActionCell>

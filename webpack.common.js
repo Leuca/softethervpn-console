@@ -11,14 +11,18 @@ const ASSET_PATH = process.env.ASSET_PATH || '/';
 
 const getConsoleMode = () => {
   const mode = process.env.CONSOLE_MODE || 'integrated';
-  if (mode !== 'integrated' && mode !== 'managed') {
-    throw new Error(`Unsupported CONSOLE_MODE "${mode}". Use "integrated" or "managed".`);
+  if (!['integrated', 'managed', 'demo'].includes(mode)) {
+    throw new Error(`Unsupported CONSOLE_MODE "${mode}". Use "integrated", "managed", or "demo".`);
   }
   return mode;
 };
 
 module.exports = (env) => {
   const consoleMode = getConsoleMode();
+  const demo = consoleMode === 'demo';
+  if (demo && env !== 'production') {
+    throw new Error('Use npm run build:demo and serve dist-demo with a static file server.');
+  }
 
   return {
     module: {
@@ -119,7 +123,8 @@ module.exports = (env) => {
     },
     output: {
       filename: '[name].bundle.js',
-      path: path.resolve(__dirname, 'dist'),
+      path: path.resolve(__dirname, demo ? 'dist-demo' : 'dist'),
+      ...(demo ? { clean: true } : {}),
       publicPath: ASSET_PATH,
     },
     plugins: [
@@ -128,6 +133,7 @@ module.exports = (env) => {
       }),
       new HtmlWebpackPlugin({
         template: path.resolve(__dirname, 'src', 'index.html'),
+        demo,
       }),
       // .env holds dev-only VPN server credentials; keep it out of production
       // builds so a future process.env reference cannot inline a secret.

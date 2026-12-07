@@ -26,6 +26,31 @@ and download it as a ZIP containing a password-protected PKCS #12 file.
 
 ![Certificate generator with PKCS #12 selected and Download ZIP ready.](docs/screenshots/certificate-zip.png)
 
+## Browser-only demo
+
+`npm run build:demo` writes a standalone static site to `dist-demo/`. Serve
+that directory on HTTPS (or localhost for development). No gateway, SoftEther
+server, or proxy configuration is needed.
+
+Use **HQ admin**, **Branch admin**, or **Hub admin** to fill the login form,
+or enter any made-up password. Connect to `hq.vpn.example` and
+`branch.vpn.example` to try the switcher. The demo includes Virtual Hubs,
+users, session details and disconnects, packet Access Lists, cascades,
+listeners, and public server certificates. Cascade and user certificate
+generation and downloads work locally; no VPN tunnel is established.
+
+Non-secret edits are kept separately for each sample server in the current
+tab and survive switching and reloads. Use **Reset demo** on the dashboard
+to restore both servers without signing out. Typed login values are not stored;
+only the selected fixture and scope are kept for the switcher. Passwords and
+cascade private keys are never persisted by the demo. Use fictional data
+and host the demo on its own origin, separate from a real console.
+
+With the demo running, the browser smoke test is
+`DEMO_URL=http://127.0.0.1:8080/ node --test gateway/e2e/browser-demo.mjs`.
+It uses the gateway's development dependencies and Chrome
+(`CHROME_BIN` can select an installed Chromium binary).
+
 ## Releases
 
 [GitHub releases](https://github.com/Leuca/softethervpn-console/releases) provide

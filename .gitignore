@@ -1,5 +1,6 @@
 **/node_modules
 dist
+dist-demo/
 yarn-error.log
 yarn.lock
 stats.json

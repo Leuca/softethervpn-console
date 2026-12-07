@@ -1,6 +1,6 @@
 // Import the vpnrpc.ts RPC stub.
 import * as VPN from "vpnrpc/dist/vpnrpc";
-import { consoleMode } from "@app/consoleMode";
+import { consoleMode, loadDemo } from "@app/consoleMode";
 import { connectionId, connectionPath } from "@app/managed/connection";
 
 const isTransientLoadFailure = (error: unknown): boolean => {
@@ -71,6 +71,10 @@ export const createManagedRpc = (id: string | null): VPN.VpnServerRpc => {
 };
 
 const client = consoleMode === "managed" ? createManagedRpc(connectionId) : new VPN.VpnServerRpc();
+if (consoleMode === "demo") {
+  client.CallAsync = async <T>(method: string, params: unknown): Promise<T> =>
+    (await loadDemo()).callDemo(connectionId, method, params) as T;
+}
 if (consoleMode === "integrated" && process.env.NODE_ENV === "development") {
   // The SDK's browser transport does not set Content-Type for its JSON string.
   const transport = new VPN.JsonRpcClient(

@@ -3,7 +3,10 @@
 
 <head>
   <meta charset="utf-8">
-  <title>SoftEther VPN Console</title>
+  <% if (htmlWebpackPlugin.options.demo) { %>
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; base-uri 'self'; object-src 'none'">
+  <% } %>
+  <title>SoftEther VPN Console<%= htmlWebpackPlugin.options.demo ? ' Demo' : '' %></title>
   <meta id="appName" name="application-name" content="SoftEther VPN Console">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/png" href="<%= htmlWebpackPlugin.files.publicPath %>images/favicon.png">

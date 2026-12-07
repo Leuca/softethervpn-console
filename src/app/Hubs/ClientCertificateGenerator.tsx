@@ -1,4 +1,5 @@
 import * as React from "react";
+import { consoleMode } from "@app/consoleMode";
 import {
   Button,
   DescriptionList,
@@ -160,9 +161,15 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
         {props.cascade && (
           <HelperText>
             <HelperTextItem>
-              Register only the public certificate{format === "pkcs12" ? " from the ZIP" : ""} on
-              the destination. {props.saveAction} sends the private key to the cascade host{" "}
-              <strong style={{ overflowWrap: "anywhere" }}>{props.hostingServer}</strong>.
+              {consoleMode === "demo" ? (
+                "The saved demo cascade keeps only the public certificate. No server is contacted."
+              ) : (
+                <>
+                  Register only the public certificate{format === "pkcs12" ? " from the ZIP" : ""}{" "}
+                  on the destination. {props.saveAction} sends the private key to the cascade host{" "}
+                  <strong style={{ overflowWrap: "anywhere" }}>{props.hostingServer}</strong>.
+                </>
+              )}
             </HelperTextItem>
           </HelperText>
         )}

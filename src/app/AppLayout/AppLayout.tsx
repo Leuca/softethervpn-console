@@ -1,6 +1,7 @@
 import * as React from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
+  Banner,
   Masthead,
   MastheadBrand,
   MastheadContent,
@@ -23,6 +24,7 @@ import { useServer } from "@app/ServerContext";
 import { useManagedSession } from "@app/managed/ManagedSessionGate";
 import { ConnectionSwitcher } from "@app/managed/ConnectionSwitcher";
 import { AppearanceMenu } from "@app/components/AppearanceMenu";
+import { consoleMode } from "@app/consoleMode";
 import { accessibleRouteChangeHandler } from "@app/utils/utils";
 import logo from "@app/bgimages/icons8-softether-vpn.svg";
 
@@ -200,6 +202,7 @@ const AppLayout: React.FunctionComponent<IAppLayout> = ({ children }) => {
     <Page
       mainContainerId={pageId}
       mainTabIndex={-1}
+      banner={consoleMode === "demo" ? <Banner>Demo: Fictional data</Banner> : undefined}
       masthead={masthead}
       sidebar={Sidebar}
       skipToContent={PageSkipToContent}

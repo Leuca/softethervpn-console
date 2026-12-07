@@ -1,3 +1,4 @@
+import { consoleMode, loadDemo } from "@app/consoleMode";
 import { connectionId, connectionPath } from "./connection";
 
 export interface ManagedLoginPayload {
@@ -70,17 +71,23 @@ const postJson = <T>(path: string, body?: unknown): Promise<T> =>
         },
   );
 
-export const getSession = async (id = connectionId): Promise<ManagedSession> =>
-  id
-    ? requestJson<ManagedSession>(`${connectionPath(id)}/session`, { cache: "no-store" })
-    : { authenticated: false };
+export const getSession = async (id = connectionId): Promise<ManagedSession> => {
+  if (!id) return { authenticated: false };
+  if (consoleMode === "demo") return (await loadDemo()).getDemoSession(id);
+  return requestJson<ManagedSession>(`${connectionPath(id)}/session`, { cache: "no-store" });
+};
 
 export const login = async (payload: ManagedLoginPayload): Promise<ManagedSession> => {
   if (!globalThis.isSecureContext) throw new Error("Administrator login requires HTTPS.");
+  if (consoleMode === "demo") {
+    if (!payload.password) throw new Error("Enter a made-up password.");
+    return (await loadDemo()).startDemoSession(payload.host, Boolean(payload.hub));
+  }
   return postJson<ManagedSession>("/login", payload);
 };
 
 export const logout = async (): Promise<void> => {
   if (!connectionId) throw new Error("No managed connection selected.");
+  if (consoleMode === "demo") return (await loadDemo()).endDemoSession(connectionId);
   return postJson<void>(`${connectionPath(connectionId)}/logout`);
 };

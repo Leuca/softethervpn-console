@@ -6,6 +6,7 @@ import { PermissionNotice } from "@app/PermissionNotice/PermissionNotice";
 import { NotFound } from "@app/NotFound/NotFound";
 import { useServer } from "@app/ServerContext";
 import { useDocumentTitle } from "@app/utils/useDocumentTitle";
+import { consoleMode } from "@app/consoleMode";
 
 const loadRoutePages = () => import("@app/routePages");
 
@@ -57,6 +58,7 @@ export interface IAppRoute {
   isAdmin?: boolean;
   isCluster?: boolean;
   isBridge?: boolean;
+  demo?: boolean;
 }
 
 export interface IAppRouteGroup {
@@ -81,6 +83,7 @@ export const isRouteAccessible = (
   const capabilityLabel = route.capabilityLabel ?? route.label;
 
   return (
+    (consoleMode !== "demo" || route.demo === true) &&
     !(capabilityLabel && hiddenLabels.has(capabilityLabel)) &&
     !(hideAdminOnly && route.isAdmin) &&
     !(hideNonCluster && route.isCluster === false) &&
@@ -94,6 +97,7 @@ export const routePermissionReason = (
 ): string | null => {
   const capabilityLabel = route.capabilityLabel ?? route.label;
 
+  if (consoleMode === "demo" && !route.demo) return "This page is not available in the demo";
   if (capabilityLabel && hiddenLabels.has(capabilityLabel)) {
     return `${capabilityLabel} is not available with this server's capabilities`;
   }
@@ -147,11 +151,13 @@ const RouteGate: React.FunctionComponent<{ route: IAppRoute; children: React.Rea
 const routes: AppRouteConfig[] = [
   {
     element: <Dashboard />,
+    demo: true,
     path: "/",
     title: "SoftEther VPN Console | Main Dashboard",
   },
   {
     element: <Hubs />,
+    demo: true,
     label: "Hubs",
     path: "/hubs",
     title: "SoftEther VPN Console | Hubs",
@@ -161,6 +167,7 @@ const routes: AppRouteConfig[] = [
   {
     capabilityLabel: "Hubs",
     element: <Hubs />,
+    demo: true,
     path: "/hubs/:hub",
     title: "SoftEther VPN Console | Hubs",
   },
@@ -216,6 +223,7 @@ const routes: AppRouteConfig[] = [
     routes: [
       {
         element: <Listeners />,
+        demo: true,
         label: "Listeners",
         path: "/settings/listeners",
         title: "SoftEther VPN Console | Listeners",
@@ -223,9 +231,13 @@ const routes: AppRouteConfig[] = [
       },
       {
         element: <EncryptionNetwork />,
-        label: "Encryption And Network",
+        demo: true,
+        label: consoleMode === "demo" ? "Server Certificate" : "Encryption And Network",
         path: "/settings/encryptionandnetwork",
-        title: "SoftEther VPN Console | Encryption And Network",
+        title:
+          consoleMode === "demo"
+            ? "SoftEther VPN Console | Server Certificate"
+            : "SoftEther VPN Console | Encryption And Network",
         isAdmin: true,
       },
       {
@@ -258,12 +270,14 @@ const routes: AppRouteConfig[] = [
       },
       {
         element: <ServerStatus />,
+        demo: true,
         label: "Server Status",
         path: "/settings/serverstatus",
         title: "SoftEther VPN Console | Server Status",
       },
       {
         element: <About />,
+        demo: true,
         label: "About This VPN Server",
         path: "/settings/about",
         title: "SoftEther VPN Console | About This VPN Server",
@@ -272,6 +286,7 @@ const routes: AppRouteConfig[] = [
   },
   {
     element: <PermissionNotice />,
+    demo: true,
     path: "/permission-required",
     title: "SoftEther VPN Console | Permission Required",
   },
@@ -281,7 +296,7 @@ const TitledRoute: React.FunctionComponent<{ title: string; children: React.Reac
   title,
   children,
 }) => {
-  useDocumentTitle(title);
+  useDocumentTitle(consoleMode === "demo" ? title + " (Demo)" : title);
   return children;
 };
 

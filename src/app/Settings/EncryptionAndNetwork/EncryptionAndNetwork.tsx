@@ -1,4 +1,5 @@
 import * as React from "react";
+import { consoleMode } from "@app/consoleMode";
 import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
 import { fromEvent } from "file-selector";
 import { useEditorDismiss } from "@app/managed/pendingDrafts";
@@ -217,7 +218,7 @@ function useImportFile() {
   return { file, bytes, revision, clear, handlers };
 }
 
-const ServerCertCard: React.FunctionComponent = () => {
+const ServerCertCard: React.FunctionComponent<{ readOnly?: boolean }> = ({ readOnly }) => {
   const [cert, setCert] = React.useState<string | null>(null);
   const [viewerError, setViewerError] = React.useState<string | null>(null);
   const [publicReadUnsupported, setPublicReadUnsupported] = React.useState(false);
@@ -263,12 +264,12 @@ const ServerCertCard: React.FunctionComponent = () => {
     } catch (e: unknown) {
       if (publicRequest.current !== request) return;
       const code = (e as Partial<VPN.JsonRpcException> | null)?.Error?.code;
-      const unsupported = code === 33 || String(code) === "33";
+      const unsupported = !readOnly && (code === 33 || String(code) === "33");
       setViewerError(unsupported ? null : String(e));
       setPublicReadUnsupported(unsupported);
     }
     setLoaded(true);
-  }, []);
+  }, [readOnly]);
 
   React.useEffect(() => {
     load();
@@ -425,108 +426,113 @@ const ServerCertCard: React.FunctionComponent = () => {
                     ? "View or download certificate"
                     : "View current certificate"}
                 </Button>
-                <Button
-                  variant="secondary"
-                  style={{ whiteSpace: "normal" }}
-                  onClick={() => {
-                    setCn("");
-                    setRegenStep("edit");
-                  }}
-                >
-                  Regenerate self-signed certificate
-                </Button>
+                {!readOnly && (
+                  <Button
+                    variant="secondary"
+                    style={{ whiteSpace: "normal" }}
+                    onClick={() => {
+                      setCn("");
+                      setRegenStep("edit");
+                    }}
+                  >
+                    Regenerate self-signed certificate
+                  </Button>
+                )}
               </span>
             </StackItem>
-            <StackItem>
-              <Content component="h3">Import a certificate</Content>
-              <Form>
-                <FormGroup label="Certificate or PKCS #12 archive" fieldId="cert-file">
-                  <FileUpload
-                    id="cert-file"
-                    filename={certInput.file?.name ?? ""}
-                    filenamePlaceholder="Upload a certificate, .p12, or .pfx file"
-                    browseButtonText="Upload"
-                    hideDefaultPreview
-                    onClearClick={clearImport}
-                    isClearButtonDisabled={importing}
-                    dropzoneProps={{
-                      ...certInput.handlers(
-                        () => {
-                          keyInput.clear();
-                          setPkcs12Password("");
-                          setError(null);
+            {!readOnly && (
+              <StackItem>
+                <Content component="h3">Import a certificate</Content>
+                <Form>
+                  <FormGroup label="Certificate or PKCS #12 archive" fieldId="cert-file">
+                    <FileUpload
+                      id="cert-file"
+                      filename={certInput.file?.name ?? ""}
+                      filenamePlaceholder="Upload a certificate, .p12, or .pfx file"
+                      browseButtonText="Upload"
+                      hideDefaultPreview
+                      onClearClick={clearImport}
+                      isClearButtonDisabled={importing}
+                      dropzoneProps={{
+                        ...certInput.handlers(
+                          () => {
+                            keyInput.clear();
+                            setPkcs12Password("");
+                            setError(null);
+                          },
+                          () => setError("Could not read the certificate or PKCS #12 file."),
+                          () =>
+                            setError("Select one PEM or DER certificate, or a PKCS #12 archive."),
+                        ),
+                        disabled: importing,
+                        accept: {
+                          "application/x-x509-ca-cert": [".cer", ".crt", ".cert", ".pem"],
+                          "application/pkix-cert": [".der"],
+                          "application/pkcs12": [],
+                          "application/x-pkcs12": [".p12", ".pfx"],
                         },
-                        () => setError("Could not read the certificate or PKCS #12 file."),
-                        () => setError("Select one PEM or DER certificate, or a PKCS #12 archive."),
-                      ),
-                      disabled: importing,
-                      accept: {
-                        "application/x-x509-ca-cert": [".cer", ".crt", ".cert", ".pem"],
-                        "application/pkix-cert": [".der"],
-                        "application/pkcs12": [],
-                        "application/x-pkcs12": [".p12", ".pfx"],
-                      },
-                    }}
-                    filenameAriaLabel="Certificate or PKCS #12 file name"
-                  />
-                </FormGroup>
-                {!certificateIsPkcs12 ? (
-                  <>
-                    <FormGroup label="Private key" fieldId="key-file">
-                      <FileUpload
-                        id="key-file"
-                        filename={keyInput.file?.name ?? ""}
-                        filenamePlaceholder="Upload the matching private key"
-                        browseButtonText="Upload"
-                        hideDefaultPreview
-                        onClearClick={keyInput.clear}
-                        isClearButtonDisabled={importing}
-                        dropzoneProps={{
-                          ...keyInput.handlers(
-                            () => setError(null),
-                            () => setError("Could not read the private key file."),
-                            () => setError("Select one private key file."),
-                          ),
-                          disabled: importing,
-                        }}
-                        filenameAriaLabel="Private key file name"
-                      />
-                    </FormGroup>
-                  </>
-                ) : (
-                  <>
-                    <FormGroup label="Archive password" fieldId="pkcs12-password">
-                      <TextInput
-                        type="password"
-                        id="pkcs12-password"
-                        value={pkcs12Password}
-                        onChange={(_e, value) => setPkcs12Password(value)}
-                        placeholder="Leave empty if the archive is not encrypted"
-                        autoComplete="off"
-                        aria-label="PKCS #12 archive password"
-                      />
-                      <FormHelperText>
-                        <HelperText>
-                          <HelperTextItem>
-                            The password is used only in this browser to decrypt the archive.
-                          </HelperTextItem>
-                        </HelperText>
-                      </FormHelperText>
-                    </FormGroup>
-                  </>
-                )}
-                <Button
-                  variant="primary"
-                  onClick={importCert}
-                  isDisabled={
-                    importing || !certInput.bytes || (!certificateIsPkcs12 && !keyInput.bytes)
-                  }
-                  isLoading={importing}
-                >
-                  Import certificate
-                </Button>
-              </Form>
-            </StackItem>
+                      }}
+                      filenameAriaLabel="Certificate or PKCS #12 file name"
+                    />
+                  </FormGroup>
+                  {!certificateIsPkcs12 ? (
+                    <>
+                      <FormGroup label="Private key" fieldId="key-file">
+                        <FileUpload
+                          id="key-file"
+                          filename={keyInput.file?.name ?? ""}
+                          filenamePlaceholder="Upload the matching private key"
+                          browseButtonText="Upload"
+                          hideDefaultPreview
+                          onClearClick={keyInput.clear}
+                          isClearButtonDisabled={importing}
+                          dropzoneProps={{
+                            ...keyInput.handlers(
+                              () => setError(null),
+                              () => setError("Could not read the private key file."),
+                              () => setError("Select one private key file."),
+                            ),
+                            disabled: importing,
+                          }}
+                          filenameAriaLabel="Private key file name"
+                        />
+                      </FormGroup>
+                    </>
+                  ) : (
+                    <>
+                      <FormGroup label="Archive password" fieldId="pkcs12-password">
+                        <TextInput
+                          type="password"
+                          id="pkcs12-password"
+                          value={pkcs12Password}
+                          onChange={(_e, value) => setPkcs12Password(value)}
+                          placeholder="Leave empty if the archive is not encrypted"
+                          autoComplete="off"
+                          aria-label="PKCS #12 archive password"
+                        />
+                        <FormHelperText>
+                          <HelperText>
+                            <HelperTextItem>
+                              The password is used only in this browser to decrypt the archive.
+                            </HelperTextItem>
+                          </HelperText>
+                        </FormHelperText>
+                      </FormGroup>
+                    </>
+                  )}
+                  <Button
+                    variant="primary"
+                    onClick={importCert}
+                    isDisabled={
+                      importing || !certInput.bytes || (!certificateIsPkcs12 && !keyInput.bytes)
+                    }
+                    isLoading={importing}
+                  >
+                    Import certificate
+                  </Button>
+                </Form>
+              </StackItem>
+            )}
           </Stack>
         )}
       </CardBody>
@@ -1100,20 +1106,25 @@ const SpecialListenerCard: React.FunctionComponent = () => {
   );
 };
 
-const EncryptionNetwork: React.FunctionComponent = () => (
-  <AppPage
-    title="Encryption And Network"
-    description="Server administrator password, SSL certificate and cipher, and the network options that reach clients behind restrictive firewalls."
-  >
-    <Gallery hasGutter minWidths={{ default: "100%", sm: "320px" }}>
-      <AdminPasswordCard />
-      <ServerCertCard />
-      <CipherCard />
-      <KeepAliveCard />
-      <SyslogCard />
-      <SpecialListenerCard />
-    </Gallery>
-  </AppPage>
-);
+const EncryptionNetwork: React.FunctionComponent = () =>
+  consoleMode === "demo" ? (
+    <AppPage title="Server Certificate" description="Public certificate for this sample server.">
+      <ServerCertCard readOnly />
+    </AppPage>
+  ) : (
+    <AppPage
+      title="Encryption And Network"
+      description="Server administrator password, SSL certificate and cipher, and the network options that reach clients behind restrictive firewalls."
+    >
+      <Gallery hasGutter minWidths={{ default: "100%", sm: "320px" }}>
+        <AdminPasswordCard />
+        <ServerCertCard />
+        <CipherCard />
+        <KeepAliveCard />
+        <SyslogCard />
+        <SpecialListenerCard />
+      </Gallery>
+    </AppPage>
+  );
 
 export { EncryptionNetwork };

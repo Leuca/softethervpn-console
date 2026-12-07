@@ -46,6 +46,7 @@ jobs:
         mode:
           - integrated
           - managed
+          - demo
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -1,5 +1,7 @@
 import * as React from "react";
 import { AdminPasswordNotice } from "@app/components/AdminPasswordNotice";
+import { consoleMode } from "@app/consoleMode";
+import { demoProfiles } from "@app/demo/profiles";
 import { usePendingDraft } from "@app/managed/pendingDrafts";
 import {
   ActionGroup,
@@ -7,6 +9,7 @@ import {
   Button,
   Checkbox,
   ExpandableSection,
+  Flex,
   Form,
   FormGroup,
   FormHelperText,
@@ -33,6 +36,7 @@ interface ManagedLoginFormProps {
 }
 
 const DEFAULT_PORT = 443;
+const isDemo = consoleMode === "demo";
 export const MANAGED_LOGIN_HINTS_KEY = "softether-vpn-console.managed-login-hints";
 
 interface LoginFailure {
@@ -41,6 +45,12 @@ interface LoginFailure {
 }
 
 const describeLoginFailure = (error: unknown, hubLogin: boolean): LoginFailure => {
+  if (isDemo) {
+    return {
+      title: "Could not start the demo connection",
+      message: "Allow site storage in this browser and try again.",
+    };
+  }
   if (!(error instanceof ManagedSessionApiError)) {
     return {
       title: "Console unavailable",
@@ -132,7 +142,8 @@ const clearLoginHints = (): void => {
 };
 
 const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLogin }) => {
-  const [initialHints] = React.useState(loadLoginHints);
+  const [initialHints] = React.useState(() => (isDemo ? null : loadLoginHints()));
+  const initialHost = isDemo ? demoProfiles.hq.host : (initialHints?.host ?? "");
   const [hubLogin, setHubLogin] = React.useState(Boolean(initialHints?.hub.trim()));
   const [hubDraft, setHubDraft] = React.useState(initialHints?.hub ?? "");
   const rememberedConsent = initialHints?.allowSelfSigned ? tlsEndpoint(initialHints) : null;
@@ -145,6 +156,8 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
   const portRef = React.useRef<HTMLInputElement>(null);
   const hubRef = React.useRef<HTMLInputElement>(null);
   const passwordRef = React.useRef<HTMLInputElement>(null);
+  const submitRef = React.useRef<HTMLButtonElement>(null);
+  const [preset, setPreset] = React.useState<{ host: string; hub: string } | null>(null);
   const errorRef = React.useRef<HTMLDivElement>(null);
   const loggedIn = React.useRef(false);
 
@@ -162,7 +175,7 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
   usePendingDraft(
     () =>
       !loggedIn.current &&
-      ((hostRef.current?.value ?? "") !== (initialHints?.host ?? "") ||
+      ((hostRef.current?.value ?? "") !== initialHost ||
         portRef.current?.value !== String(initialHints?.port ?? DEFAULT_PORT) ||
         hubLogin !== Boolean(initialHints?.hub.trim()) ||
         (hubRef.current?.value ?? hubDraft) !== (initialHints?.hub ?? "") ||
@@ -172,6 +185,22 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
   const [invalid, setInvalid] = React.useState<
     ReturnType<typeof readLoginFields>["invalid"] | null
   >(null);
+
+  const choosePreset = (host: string, hub = "") => {
+    setHubLogin(!!hub);
+    setHubDraft(hub);
+    setInvalid(null);
+    setError(null);
+    setPreset({ host, hub });
+  };
+  React.useLayoutEffect(() => {
+    if (!preset) return;
+    if (hostRef.current) hostRef.current.value = preset.host;
+    if (portRef.current) portRef.current.value = String(DEFAULT_PORT);
+    if (hubRef.current) hubRef.current.value = preset.hub;
+    if (passwordRef.current) passwordRef.current.value = "demo-password";
+    submitRef.current?.focus();
+  }, [preset]);
 
   React.useEffect(() => {
     if (error) {
@@ -208,10 +237,9 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
     submitManagedLogin(payload)
       .then((session) => {
         if (session.authenticated) {
-          if (rememberServer) {
-            saveLoginHints(payload);
-          } else {
-            clearLoginHints();
+          if (!isDemo) {
+            if (rememberServer) saveLoginHints(payload);
+            else clearLoginHints();
           }
           loggedIn.current = true;
           onLogin(session);
@@ -250,33 +278,73 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
   // iOS AutoFill can mistake the host for a username. Desktop extensions need
   // its custom fields inside the same native form as the password.
   const separateDetails =
-    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    !isDemo &&
+    (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
   const formProps = {
     method: "post",
+    autoComplete: isDemo ? "off" : undefined,
     onSubmit: handleSubmit,
     onChange: revalidate,
     "aria-busy": submitting,
   };
   const details = (
     <>
+      {isDemo && (
+        <Flex role="group" aria-label="Sample logins" gap={{ default: "gapSm" }}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            isDisabled={submitting}
+            onClick={() => choosePreset(demoProfiles.hq.host)}
+          >
+            HQ admin
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            isDisabled={submitting}
+            onClick={() => choosePreset(demoProfiles.branch.host)}
+          >
+            Branch admin
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            isDisabled={submitting}
+            onClick={() => choosePreset(demoProfiles.hq.host, demoProfiles.hq.hub)}
+          >
+            Hub admin
+          </Button>
+        </Flex>
+      )}
       <div className="se-managed-login__target-fields">
         <FormGroup label="Server host" fieldId="managed-login-host" isRequired>
           <TextInput
             id="managed-login-host"
             name="host"
-            autoComplete="url"
+            autoComplete={isDemo ? "off" : "url"}
             autoCapitalize="none"
             spellCheck={false}
             ref={hostRef}
-            defaultValue={initialHints?.host ?? ""}
+            defaultValue={initialHost}
             placeholder="vpn.example.com"
+            list={isDemo ? "demo-servers" : undefined}
             validated={invalid?.host ? "error" : "default"}
             aria-label="Server host"
             aria-describedby={invalid?.host ? "managed-login-host-error" : undefined}
             aria-invalid={invalid?.host ?? false}
             isDisabled={submitting}
           />
+          {isDemo && (
+            <datalist id="demo-servers">
+              <option value={demoProfiles.hq.host} />
+              <option value={demoProfiles.branch.host} />
+            </datalist>
+          )}
           {invalid?.host && (
             <FormHelperText>
               <HelperText>
@@ -337,7 +405,7 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
             id="managed-login-hub"
             name="hub"
             ref={hubRef}
-            autoComplete="username"
+            autoComplete={isDemo ? "off" : "username"}
             autoCapitalize="none"
             spellCheck={false}
             defaultValue={hubDraft}
@@ -362,9 +430,9 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
         <TextInput
           type="password"
           id="managed-login-password"
-          name="password"
+          name={isDemo ? "demo-password" : "password"}
           ref={passwordRef}
-          autoComplete="current-password"
+          autoComplete={isDemo ? "off" : "current-password"}
           validated={invalid?.password ? "error" : "default"}
           aria-label="Password"
           aria-describedby={invalid?.password ? "managed-login-password-error" : undefined}
@@ -375,68 +443,74 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
           <FormHelperText>
             <HelperText>
               <HelperTextItem id="managed-login-password-error" variant="error">
-                Enter the administrator password.
+                {isDemo ? "Enter a made-up password." : "Enter the administrator password."}
               </HelperTextItem>
             </HelperText>
           </FormHelperText>
         )}
       </FormGroup>
-      <ExpandableSection
-        isExpanded={advancedOpen}
-        toggleText="Advanced connection options"
-        onToggle={(_event, expanded) => setAdvancedOpen(expanded)}
-      >
-        <FormGroup fieldId="managed-login-allow-self-signed">
-          <Checkbox
-            id="managed-login-allow-self-signed"
-            label="Allow a self-signed SoftEther server certificate"
-            isChecked={consentEndpoint !== null}
-            onChange={(_event, checked) => {
-              const endpoint = checked ? tlsEndpoint(readLoginFields().fields) : null;
-              setConsentEndpoint(endpoint);
-              if (checked && endpoint === null) {
-                setError({
-                  title: "Server details required",
-                  message: "Enter a server host and valid port before allowing an exception.",
-                });
-              }
-            }}
-            isDisabled={submitting}
-          />
-          <FormHelperText>
-            <HelperText>
-              <HelperTextItem>
-                This disables certificate verification for the current host and port. Use it only
-                for a trusted private server.
-              </HelperTextItem>
-            </HelperText>
-          </FormHelperText>
-        </FormGroup>
-      </ExpandableSection>
-      <FormGroup fieldId="managed-login-remember-server">
-        <Checkbox
-          id="managed-login-remember-server"
-          label="Remember server details on this browser"
-          isChecked={rememberServer}
-          onChange={(_event, checked) => {
-            setRememberServer(checked);
-            if (!checked) {
-              clearLoginHints();
-            }
-          }}
-          isDisabled={submitting}
-        />
-        <FormHelperText>
-          <HelperText>
-            <HelperTextItem>
-              Saves the host, port, Virtual Hub, and certificate preference, but not your password.
-            </HelperTextItem>
-          </HelperText>
-        </FormHelperText>
-      </FormGroup>
+      {!isDemo && (
+        <>
+          <ExpandableSection
+            isExpanded={advancedOpen}
+            toggleText="Advanced connection options"
+            onToggle={(_event, expanded) => setAdvancedOpen(expanded)}
+          >
+            <FormGroup fieldId="managed-login-allow-self-signed">
+              <Checkbox
+                id="managed-login-allow-self-signed"
+                label="Allow a self-signed SoftEther server certificate"
+                isChecked={consentEndpoint !== null}
+                onChange={(_event, checked) => {
+                  const endpoint = checked ? tlsEndpoint(readLoginFields().fields) : null;
+                  setConsentEndpoint(endpoint);
+                  if (checked && endpoint === null) {
+                    setError({
+                      title: "Server details required",
+                      message: "Enter a server host and valid port before allowing an exception.",
+                    });
+                  }
+                }}
+                isDisabled={submitting}
+              />
+              <FormHelperText>
+                <HelperText>
+                  <HelperTextItem>
+                    This disables certificate verification for the current host and port. Use it
+                    only for a trusted private server.
+                  </HelperTextItem>
+                </HelperText>
+              </FormHelperText>
+            </FormGroup>
+          </ExpandableSection>
+          <FormGroup fieldId="managed-login-remember-server">
+            <Checkbox
+              id="managed-login-remember-server"
+              label="Remember server details on this browser"
+              isChecked={rememberServer}
+              onChange={(_event, checked) => {
+                setRememberServer(checked);
+                if (!checked) {
+                  clearLoginHints();
+                }
+              }}
+              isDisabled={submitting}
+            />
+            <FormHelperText>
+              <HelperText>
+                <HelperTextItem>
+                  Saves the host, port, Virtual Hub, and certificate preference, but not your
+                  password.
+                </HelperTextItem>
+              </HelperText>
+            </FormHelperText>
+          </FormGroup>
+        </>
+      )}
       <ActionGroup>
         <Button
           type="submit"
+          ref={submitRef}
           variant="primary"
           isLoading={submitting}
           isDisabled={submitting}

@@ -16,6 +16,7 @@ import { ConnectionSwitcher } from "./ConnectionSwitcher";
 import { ManagedSession, getSession, logout } from "./sessionApi";
 import logo from "@app/bgimages/icons8-softether-vpn.svg";
 import { AppearanceMenu } from "@app/components/AppearanceMenu";
+import { consoleMode } from "@app/consoleMode";
 import "./ManagedSessionGate.css";
 
 type AuthenticatedManagedSession = Extract<ManagedSession, { authenticated: true }>;
@@ -37,6 +38,7 @@ export const useManagedSession = (): ManagedSessionControls | null =>
   React.useContext(ManagedSessionContext);
 
 const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ children }) => {
+  const isDemo = consoleMode === "demo";
   const [session, setSession] = React.useState<ManagedSession | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
@@ -141,10 +143,19 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
         </header>
         <main className="se-managed-login__panel">
           <div className="se-managed-login__heading">
-            <Content component="h1">Connect to server</Content>
+            <Content component="h1">
+              {isDemo ? "Connect to demo server" : "Connect to server"}
+            </Content>
             <ConnectionSwitcher />
           </div>
           <Stack hasGutter>
+            {isDemo && (
+              <StackItem>
+                <Alert variant="info" title="Browser-only demo" isInline>
+                  Use a made-up password. No VPN server is contacted.
+                </Alert>
+              </StackItem>
+            )}
             {error && (
               <StackItem>
                 <Alert variant="danger" title="Could not load managed session" isInline>

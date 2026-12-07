@@ -21,6 +21,7 @@
     "build:integrated": "CONSOLE_MODE=integrated npm run build",
     "build:integrated:release": "ASSET_PATH=/admin/manager/ npm run build:integrated",
     "build:managed": "CONSOLE_MODE=managed npm run build",
+    "build:demo": "npm run type-check && CONSOLE_MODE=demo webpack --config webpack.prod.js",
     "build:managed:local": "npm run clean && CONSOLE_MODE=managed webpack --env local --config webpack.prod.js",
     "start": "npm run build:managed:local && npm --prefix gateway run build && npm --prefix gateway run start",
     "start:dev": "webpack serve --color --progress --config webpack.dev.js",

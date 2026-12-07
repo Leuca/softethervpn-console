@@ -7,7 +7,9 @@ export const connectionPath = (id: string) => {
   return `/api/connections/${id}`;
 };
 
-export const positionPrefix = "softether-vpn-console.position.";
+export const storageNamespace =
+  consoleMode === "demo" ? "softether-vpn-console-demo" : "softether-vpn-console";
+export const positionPrefix = storageNamespace + ".position.";
 const positionKey = (id: string) => positionPrefix + id;
 
 export const rememberPosition = (id: string, pathname: string, search: string) => {
@@ -49,3 +51,4 @@ export const connectionUrl = (id: string | null) => {
 };
 
 export const openConnection = (id: string) => window.location.replace(connectionUrl(id));
+import { consoleMode } from "@app/consoleMode";

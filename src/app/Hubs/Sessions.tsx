@@ -21,6 +21,7 @@ import { api } from "@app/utils/vpnrpc_settings";
 import { KeyValueTable } from "@app/components/KeyValueTable";
 import { HubTables } from "@app/Hubs/HubTables";
 import { useAutoRefresh } from "@app/utils/useAutoRefresh";
+import { consoleMode } from "@app/consoleMode";
 
 type SessionTableKind = "mac" | "ip";
 
@@ -186,14 +187,18 @@ const Sessions: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                   <ActionsColumn
                     items={[
                       { title: "Session details", onClick: () => openDetail(s.Name_str) },
-                      {
-                        title: "MAC address table",
-                        onClick: () => setSessionTable({ name: s.Name_str, kind: "mac" }),
-                      },
-                      {
-                        title: "IP address table",
-                        onClick: () => setSessionTable({ name: s.Name_str, kind: "ip" }),
-                      },
+                      ...(consoleMode === "demo"
+                        ? []
+                        : [
+                            {
+                              title: "MAC address table",
+                              onClick: () => setSessionTable({ name: s.Name_str, kind: "mac" }),
+                            },
+                            {
+                              title: "IP address table",
+                              onClick: () => setSessionTable({ name: s.Name_str, kind: "ip" }),
+                            },
+                          ]),
                       { isSeparator: true },
                       { title: "Disconnect", onClick: () => setPendingDisconnect(s.Name_str) },
                     ]}
@@ -265,8 +270,8 @@ const Sessions: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
       >
         <ModalHeader title="Disconnect session" titleIconVariant="warning" />
         <ModalBody>
-          Disconnect the session <strong>{pendingDisconnect}</strong>? The client may reconnect
-          automatically.
+          Disconnect the session <strong>{pendingDisconnect}</strong>?
+          {consoleMode !== "demo" && " The client may reconnect automatically."}
         </ModalBody>
         <ModalFooter>
           <Button

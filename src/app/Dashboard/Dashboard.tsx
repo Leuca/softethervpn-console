@@ -18,6 +18,8 @@ import { useServer } from "@app/ServerContext";
 import { ActionCard } from "@app/components/ActionCard";
 import { AppPage } from "@app/components/AppPage";
 import { StatCard } from "@app/components/StatCard";
+import { consoleMode } from "@app/consoleMode";
+import { ResetDemo } from "@app/demo/ResetDemo";
 
 const Dashboard: React.FunctionComponent = () => {
   const {
@@ -43,7 +45,10 @@ const Dashboard: React.FunctionComponent = () => {
     : [
         {
           title: "Virtual Hubs",
-          description: "Manage hubs, users, sessions, access lists, Secure NAT, and logs.",
+          description:
+            consoleMode === "demo"
+              ? "Manage sample hubs, users, sessions, access rules, and cascades."
+              : "Manage hubs, users, sessions, access lists, Secure NAT, and logs.",
           path: "/hubs",
           isHidden: hiddenLabels.has("Hubs"),
         },
@@ -74,7 +79,11 @@ const Dashboard: React.FunctionComponent = () => {
       ].filter((task) => !task.isHidden);
 
   return (
-    <AppPage title="Dashboard" description="At-a-glance status of this SoftEther VPN Server.">
+    <AppPage
+      title="Dashboard"
+      description="At-a-glance status of this SoftEther VPN Server."
+      actions={consoleMode === "demo" ? <ResetDemo /> : undefined}
+    >
       <Stack hasGutter>
         <StackItem>
           <Gallery hasGutter minWidths={{ default: "240px" }}>
