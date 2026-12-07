@@ -8,9 +8,9 @@ built with [PatternFly 6](https://www.patternfly.org/) and the SoftEther VPN Ser
 Use a made-up password; no VPN server is contacted.
 
 This is the successor to [softethervpn-web-console](https://github.com/Leuca/softethervpn-web-console)
-(PatternFly 4 / React 16), ported onto the current
-[PatternFly seed](https://github.com/patternfly/patternfly-react-seed) (PatternFly 6 / React 18 /
-TypeScript 5 / react-router 7).
+(PatternFly 4 / React 16). The console was ported using the
+[PatternFly seed](https://github.com/patternfly/patternfly-react-seed) and now uses
+PatternFly 6, React 19, TypeScript 5, and React Router 7.
 
 Before deploying, review the [support](docs/SUPPORT.md) and
 [versioning](docs/VERSIONING.md) policies. The

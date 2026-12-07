@@ -373,8 +373,8 @@ function useServerCertificateUpload() {
     reading: boolean;
     error: string | null;
   }>(emptyServerCertificateUpload);
-  const reader = React.useRef<FileReader>();
-  const pendingDrop = React.useRef<object>();
+  const reader = React.useRef<FileReader>(undefined);
+  const pendingDrop = React.useRef<object>(undefined);
   const abort = React.useCallback(() => {
     pendingDrop.current = undefined;
     reader.current?.abort();
@@ -720,7 +720,9 @@ function useClientIdentityDrop() {
     file?: File | null;
     error?: string;
   }>();
-  const operation = React.useRef<{ event: object; started: boolean; reader?: FileReader }>();
+  const operation = React.useRef<{ event: object; started: boolean; reader?: FileReader }>(
+    undefined,
+  );
   const abort = React.useCallback(() => {
     const active = operation.current;
     operation.current = undefined;
@@ -846,9 +848,9 @@ const AuthFields: React.FunctionComponent<{
   const clearClientIdentity = () => {
     setCertificatePair(undefined, undefined);
   };
-  const pickerRead = React.useRef<FileReader>();
+  const pickerRead = React.useRef<FileReader>(undefined);
   const importEpoch = React.useRef(0);
-  const activeUpload = React.useRef<ClientCertificateUploadState>();
+  const activeUpload = React.useRef<ClientCertificateUploadState>(undefined);
   const uploadEvents = React.useRef(new WeakSet<object>());
   React.useLayoutEffect(() => {
     activeUpload.current = authType === Cert ? certificateUpload : undefined;

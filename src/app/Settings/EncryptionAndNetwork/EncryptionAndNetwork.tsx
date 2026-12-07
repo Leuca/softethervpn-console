@@ -161,7 +161,7 @@ function useImportFile() {
   const [file, setFile] = React.useState<File | null>(null);
   const [bytes, setBytes] = React.useState<Uint8Array | null>(null);
   const revision = React.useRef(0);
-  const selection = React.useRef<object>();
+  const selection = React.useRef<object>(undefined);
   React.useEffect(
     () => () => {
       revision.current++;
@@ -225,10 +225,10 @@ const ServerCertCard: React.FunctionComponent<{ readOnly?: boolean }> = ({ readO
   const [error, setError] = React.useState<string | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [viewedCert, setViewedCert] = React.useState<Uint8Array | string | null>(null);
-  const publicRequest = React.useRef<object>();
+  const publicRequest = React.useRef<object>(undefined);
   const viewerTrigger = React.useRef<HTMLButtonElement>(null);
   const [legacyRead, setLegacyRead] = React.useState<"confirm" | "loading" | "failed" | null>(null);
-  const legacyRequest = React.useRef<object>();
+  const legacyRequest = React.useRef<object>(undefined);
   const readingLegacy = legacyRead === "loading";
   const legacyTitle = React.useId();
   const legacyDescription = React.useId();

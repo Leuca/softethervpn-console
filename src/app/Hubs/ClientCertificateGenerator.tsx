@@ -58,7 +58,7 @@ export function ClientCertificateGenerator(props: GeneratorProps) {
   const [downloadedKey, setDownloadedKey] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const operation = React.useRef<AbortController>();
+  const operation = React.useRef<AbortController>(undefined);
   const result = React.useRef<HTMLDivElement>(null);
   const preparedDownload = React.useRef<HTMLButtonElement>(null);
   const dismiss = useEditorDismiss(

@@ -190,8 +190,8 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
   const [pkcs12Password, setPkcs12Password] = React.useState("");
   const [pkcs12Error, setPkcs12Error] = React.useState<string | null>(null);
   const [openingPkcs12, setOpeningPkcs12] = React.useState(false);
-  const fileReader = React.useRef<FileReader>();
-  const archiveImport = React.useRef<AbortController>();
+  const fileReader = React.useRef<FileReader>(undefined);
+  const archiveImport = React.useRef<AbortController>(undefined);
   const cancelReads = React.useCallback(() => {
     const reader = fileReader.current;
     fileReader.current = undefined;

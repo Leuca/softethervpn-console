@@ -142,7 +142,7 @@ export function useHasPendingDrafts() {
 // Capture the immutable draft when its editor opens (after any initial fetch).
 // Keeping the reference avoids copying sensitive fields on every keystroke.
 export function useEditorDismiss(open: boolean, value: unknown, close: () => void) {
-  const original = React.useRef<unknown>();
+  const original = React.useRef<unknown>(undefined);
   const wasOpen = React.useRef(false);
   React.useLayoutEffect(() => {
     if (open && !wasOpen.current) original.current = value;

@@ -1170,7 +1170,7 @@ describe("Cascade", () => {
     },
   );
 
-  it("blocks Save when a replacement key read or validation is interrupted and sends only the retried key", async () => {
+  async function openReplacementKeyEditor() {
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("crypto", webcrypto);
     const pair = await pkcs12.extractPkcs12KeyPair(CASCADE_PKCS12_ARCHIVE(), PKCS12_PASSWORD);
@@ -1205,37 +1205,49 @@ describe("Cascade", () => {
     const file = new File([new Uint8Array(pair.privateKey)], "replacement.key", {
       type: "application/octet-stream",
     });
+    const uploadKey = () => user.upload(keyInput(), file);
+    const expectRetrySavesKey = async () => {
+      expect(screen.getByLabelText("Private key file name")).toHaveValue("");
+      expect(save()).toBeDisabled();
+      expect(setLink).not.toHaveBeenCalled();
+      await uploadKey();
+      await waitFor(() => expect(save()).toBeEnabled());
+      expect(screen.getByLabelText("Private key file name")).toHaveValue(file.name);
+      await user.click(save());
+      expect(setLink).toHaveBeenCalledOnce();
+      expect(setLink.mock.calls[0][0].ClientK_bin).toEqual(pair.privateKey);
+    };
+    return { file, uploadKey, save, openAndCancelGenerator, expectRetrySavesKey };
+  }
+
+  it("blocks Save after an interrupted replacement key read and sends only the retried key", async () => {
+    const { file, uploadKey, save, openAndCancelGenerator, expectRetrySavesKey } =
+      await openReplacementKeyEditor();
     const read = vi.spyOn(FileReader.prototype, "readAsArrayBuffer").mockImplementation(() => {});
-    await user.upload(keyInput(), file);
+    await uploadKey();
     expect(read).toHaveBeenCalledWith(file);
     expect(save()).toBeDisabled();
     await openAndCancelGenerator();
-    expect(screen.getByLabelText("Private key file name")).toHaveValue("");
-    expect(save()).toBeDisabled();
-    expect(setLink).not.toHaveBeenCalled();
-
     read.mockRestore();
+    await expectRetrySavesKey();
+  });
+
+  it("ignores interrupted replacement key validation and sends only the retried key", async () => {
+    const { uploadKey, save, openAndCancelGenerator, expectRetrySavesKey } =
+      await openReplacementKeyEditor();
     let finish!: () => void;
     const validation = vi.spyOn(pkcs12, "validateCascadeKeyPair").mockReturnValue(
       new Promise<void>((resolve) => {
         finish = resolve;
       }),
     );
-    await user.upload(keyInput(), file);
+    await uploadKey();
     await waitFor(() => expect(validation).toHaveBeenCalled());
     expect(save()).toBeDisabled();
     await openAndCancelGenerator();
     await act(async () => finish());
-    expect(screen.getByLabelText("Private key file name")).toHaveValue("");
-    expect(save()).toBeDisabled();
-    expect(setLink).not.toHaveBeenCalled();
     validation.mockRestore();
-    await user.upload(keyInput(), file);
-    await waitFor(() => expect(save()).toBeEnabled());
-    expect(screen.getByLabelText("Private key file name")).toHaveValue(file.name);
-    await user.click(save());
-    expect(setLink).toHaveBeenCalledOnce();
-    expect(setLink.mock.calls[0][0].ClientK_bin).toEqual(pair.privateKey);
+    await expectRetrySavesKey();
   });
 
   it("rejects a PKCS #12 archive whose bag IDs agree but whose RSA keys do not", async () => {
