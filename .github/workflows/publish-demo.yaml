@@ -1,0 +1,44 @@
+name: Publish browser demo
+
+on: workflow_call
+
+jobs:
+  deploy-demo:
+    name: Deploy demo
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy demo
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+  smoke-demo:
+    name: Test published browser demo
+    needs: deploy-demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: gateway/package-lock.json
+      - run: npm ci --prefix gateway
+      - name: Test the deployed Pages site
+        env:
+          DEMO_URL: ${{ needs.deploy-demo.outputs.page_url }}
+        run: |
+          : "${DEMO_URL:?Missing Pages deployment URL}"
+          node --test gateway/e2e/browser-demo.mjs

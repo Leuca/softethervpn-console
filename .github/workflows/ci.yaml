@@ -151,18 +151,15 @@ jobs:
         run: node --test gateway/e2e/connection-locations.mjs
 
   deploy-demo:
-    name: Publish browser demo
+    name: Publish and verify browser demo
     if: github.repository == 'Leuca/softethervpn-console' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [lint, test, build, gateway, packaging, node-compatibility]
-    runs-on: ubuntu-latest
+    # Keep the published URL on this deployment until the browser check finishes.
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     permissions:
+      contents: read
       pages: write
       id-token: write
-    concurrency: github-pages
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy demo
-        id: deployment
-        uses: actions/deploy-pages@v5
+    uses: ./.github/workflows/publish-demo.yaml
