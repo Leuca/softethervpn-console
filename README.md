@@ -4,6 +4,9 @@ A web management application for [SoftEther VPN Server](https://github.com/SoftE
 built with [PatternFly 6](https://www.patternfly.org/) and the SoftEther VPN Server
 [JSON-RPC API Suite](https://github.com/SoftEtherVPN/SoftEtherVPN/tree/master/developer_tools/vpnserver-jsonrpc-clients/).
 
+[Try the browser-only demo](https://luca.magrone.cc/softethervpn-console/).
+Use a made-up password; no VPN server is contacted.
+
 This is the successor to [softethervpn-web-console](https://github.com/Leuca/softethervpn-web-console)
 (PatternFly 4 / React 16), ported onto the current
 [PatternFly seed](https://github.com/patternfly/patternfly-react-seed) (PatternFly 6 / React 18 /

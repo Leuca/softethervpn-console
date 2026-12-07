@@ -58,7 +58,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Build frontend
+        env:
+          ASSET_PATH: ${{ matrix.mode == 'demo' && format('/{0}/', github.event.repository.name) || '/' }}
         run: npm run build:${{ matrix.mode }}
+      - name: Upload demo to Pages
+        if: matrix.mode == 'demo' && github.repository == 'Leuca/softethervpn-console' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist-demo/
   gateway:
     name: Gateway
     runs-on: ubuntu-latest
@@ -142,3 +149,20 @@ jobs:
         run: npm --prefix gateway run build
       - name: Test cross-tab connection cleanup
         run: node --test gateway/e2e/connection-locations.mjs
+
+  deploy-demo:
+    name: Publish browser demo
+    if: github.repository == 'Leuca/softethervpn-console' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [lint, test, build, gateway, packaging, node-compatibility]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: github-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy demo
+        id: deployment
+        uses: actions/deploy-pages@v5
