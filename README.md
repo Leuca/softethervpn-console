@@ -185,8 +185,10 @@ gateway, which handles server selection and login. See
 
 In managed mode the header shows the current host, port, and administrator
 scope. Open its menu to switch connections, connect another server or hub, or
-disconnect only the current connection. On the login page, **Open connections**
-returns to an existing connection. Open a connection link in a new tab to work
+disconnect the current connection. **Disconnect all connections** signs out
+the connections known to this browser after confirmation, without affecting
+other browsers. On the login page, **Open connections** lets you resume a
+connection or disconnect all of them. Open a connection link in a new tab to work
 side by side. Switching back in the same browser tab restores that connection's
 last page, hub, and URL-backed tab. Data is fetched again from the selected
 server. Only the location is kept in tab storage, never a form draft.
@@ -196,10 +198,10 @@ Leaving a page with pending edits prompts before discarding them.
 The browser indexes opaque connection IDs only. Server and hub names are
 retrieved using each connection's private cookie, not written to the index.
 Without local storage, existing connection URLs still work in separate tabs.
-Reloading a connected tab retains its target; logging out disconnects only
-that connection. Closing a tab does not log it out. Connections expire after
-eight hours or when the gateway restarts. An upgrade from the unscoped API
-requires reloading old tabs and logging in again.
+Use **Disconnect this connection** in each tab in that case.
+Reloading a connected tab retains its target. Closing a tab does not log it out.
+Connections expire after eight hours or when the gateway restarts. An upgrade
+from the unscoped API requires reloading old tabs and logging in again.
 
 ### Password manager custom fields
 

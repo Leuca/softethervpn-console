@@ -4,14 +4,25 @@ import {
   AlertActionCloseButton,
   AlertGroup,
   Bullseye,
+  Button,
   Content,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalVariant,
   Spinner,
   Stack,
   StackItem,
 } from "@patternfly/react-core";
 import { ManagedLoginForm } from "./ManagedLoginForm";
 import { connectionId, forgetPosition, openConnection, validId } from "./connection";
-import { directoryPrefix, forgetUnindexedPositions, indexConnection } from "./connectionDirectory";
+import {
+  directoryPrefix,
+  forgetUnindexedPositions,
+  indexConnection,
+  knownIds,
+} from "./connectionDirectory";
 import { ConnectionSwitcher } from "./ConnectionSwitcher";
 import { ManagedSession, getSession, logout } from "./sessionApi";
 import logo from "@app/bgimages/icons8-softether-vpn.svg";
@@ -30,6 +41,7 @@ interface ManagedSessionControls {
   expired: () => void;
   isLoggingOut: boolean;
   logout: () => void;
+  confirmLogoutAll: () => void;
 }
 
 const ManagedSessionContext = React.createContext<ManagedSessionControls | null>(null);
@@ -42,7 +54,10 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
   const [session, setSession] = React.useState<ManagedSession | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
+  const [isLoggingIn, setIsLoggingIn] = React.useState(false);
   const [logoutError, setLogoutError] = React.useState<string | null>(null);
+  const [confirmingLogoutAll, setConfirmingLogoutAll] = React.useState(false);
+  const logoutAllTitle = React.useId();
 
   React.useEffect(() => {
     let active = true;
@@ -75,16 +90,46 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
 
   const expired = React.useCallback(() => setSession({ authenticated: false }), []);
 
-  const handleLogout = () => {
+  const disconnect = async (ids: string[]) => {
+    if (isLoggingOut || !ids.length) return;
     setIsLoggingOut(true);
     setLogoutError(null);
-    logout()
-      .then(() => {
-        if (connectionId) indexConnection(connectionId, false);
-        setSession({ authenticated: false });
-      })
-      .catch((e) => setLogoutError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setIsLoggingOut(false));
+    const results = await Promise.allSettled(
+      ids.map(async (id) => {
+        await logout(id);
+        indexConnection(id, false);
+        setSession((current) =>
+          current?.authenticated && current.connectionId === id
+            ? { authenticated: false }
+            : current,
+        );
+      }),
+    );
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length) {
+      const { reason } = failures[0];
+      setLogoutError(
+        ids.length === 1
+          ? reason instanceof Error
+            ? reason.message
+            : String(reason)
+          : `Could not disconnect ${failures.length} of ${ids.length} connections. Try again.`,
+      );
+    }
+    setIsLoggingOut(false);
+  };
+
+  const handleLogout = () => {
+    if (session?.authenticated) void disconnect([session.connectionId]);
+  };
+
+  const confirmLogoutAll = () => setConfirmingLogoutAll(true);
+  const cancelLogoutAll = () => setConfirmingLogoutAll(false);
+  const handleLogoutAll = () => {
+    cancelLogoutAll();
+    const ids = new Set(knownIds());
+    if (session?.authenticated) ids.add(session.connectionId);
+    void disconnect(Array.from(ids));
   };
 
   React.useEffect(() => {
@@ -127,6 +172,49 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
     );
   }
 
+  const logoutFeedback = (
+    <>
+      {logoutError && (
+        <AlertGroup isToast isLiveRegion>
+          <Alert
+            variant="danger"
+            title="Could not log out"
+            actionClose={
+              <AlertActionCloseButton
+                aria-label="Dismiss logout error"
+                onClose={() => setLogoutError(null)}
+              />
+            }
+          >
+            {logoutError}
+          </Alert>
+        </AlertGroup>
+      )}
+      <Modal
+        isOpen={confirmingLogoutAll}
+        variant={ModalVariant.small}
+        aria-labelledby={logoutAllTitle}
+        aria-describedby={logoutAllTitle + "-body"}
+        elementToFocus="[data-cancel-logout-all]"
+        onClose={cancelLogoutAll}
+      >
+        <ModalHeader title="Disconnect all?" titleIconVariant="warning" labelId={logoutAllTitle} />
+        <ModalBody id={logoutAllTitle + "-body"}>
+          This signs out the connections known to this browser. Unsaved changes in tabs using these
+          connections will be lost.
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="danger" onClick={handleLogoutAll}>
+            Disconnect all
+          </Button>
+          <Button variant="link" data-cancel-logout-all onClick={cancelLogoutAll}>
+            Cancel
+          </Button>
+        </ModalFooter>
+      </Modal>
+    </>
+  );
+
   if (!session.authenticated) {
     return (
       <div className="se-managed-login">
@@ -146,7 +234,7 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
             <Content component="h1">
               {isDemo ? "Connect to demo server" : "Connect to server"}
             </Content>
-            <ConnectionSwitcher />
+            <ConnectionSwitcher busy={isLoggingIn || isLoggingOut} onLogoutAll={confirmLogoutAll} />
           </div>
           <Stack hasGutter>
             {isDemo && (
@@ -164,34 +252,25 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
               </StackItem>
             )}
             <StackItem>
-              <ManagedLoginForm onLogin={handleLogin} />
+              <ManagedLoginForm
+                onLogin={handleLogin}
+                submitting={isLoggingIn}
+                setSubmitting={setIsLoggingIn}
+                loginDisabled={isLoggingOut}
+              />
             </StackItem>
           </Stack>
         </main>
+        {logoutFeedback}
       </div>
     );
   }
 
   return (
     <ManagedSessionContext.Provider
-      value={{ current: session, expired, isLoggingOut, logout: handleLogout }}
+      value={{ current: session, expired, isLoggingOut, logout: handleLogout, confirmLogoutAll }}
     >
-      {logoutError && (
-        <AlertGroup isToast isLiveRegion>
-          <Alert
-            variant="danger"
-            title="Could not log out"
-            actionClose={
-              <AlertActionCloseButton
-                aria-label="Dismiss logout error"
-                onClose={() => setLogoutError(null)}
-              />
-            }
-          >
-            {logoutError}
-          </Alert>
-        </AlertGroup>
-      )}
+      {logoutFeedback}
       {children}
     </ManagedSessionContext.Provider>
   );

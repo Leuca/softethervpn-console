@@ -2,7 +2,7 @@ import * as React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, describe, expect, it, vi } from "vitest";
-import { MANAGED_LOGIN_HINTS_KEY, ManagedLoginForm } from "./ManagedLoginForm";
+import { MANAGED_LOGIN_HINTS_KEY, ManagedLoginForm as LoginForm } from "./ManagedLoginForm";
 import { ManagedSessionApiError, login } from "./sessionApi";
 
 vi.mock("./sessionApi", async (importOriginal) => ({
@@ -11,6 +11,11 @@ vi.mock("./sessionApi", async (importOriginal) => ({
 }));
 
 const loginMock = login as unknown as Mock;
+
+function ManagedLoginForm(props: Pick<React.ComponentProps<typeof LoginForm>, "onLogin">) {
+  const [submitting, setSubmitting] = React.useState(false);
+  return <LoginForm {...props} submitting={submitting} setSubmitting={setSubmitting} />;
+}
 
 describe("ManagedLoginForm", () => {
   afterEach(() => {
@@ -36,6 +41,7 @@ describe("ManagedLoginForm", () => {
     const user = userEvent.setup();
 
     render(<ManagedLoginForm onLogin={onLogin} />);
+    const submit = screen.getByRole("button", { name: "Log in" });
 
     await user.type(screen.getByLabelText("Server host"), "vpn.example.com");
     await user.type(screen.getByLabelText("Password"), "secret");
@@ -51,6 +57,7 @@ describe("ManagedLoginForm", () => {
       }),
     );
     expect(onLogin).toHaveBeenCalledWith(session);
+    expect(submit).toBeDisabled();
   });
 
   it("preserves and submits a password autofilled without a change event", async () => {
@@ -217,7 +224,9 @@ describe("ManagedLoginForm", () => {
     ["Server host", "other.example"],
     ["Port", "8443"],
   ])("requires fresh certificate consent after editing %s", async (label, value) => {
-    loginMock.mockResolvedValue({ authenticated: true });
+    loginMock
+      .mockRejectedValueOnce(new ManagedSessionApiError("Certificate verification failed", 502))
+      .mockResolvedValue({ authenticated: true });
     const user = userEvent.setup();
     render(<ManagedLoginForm onLogin={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "Advanced connection options" }));

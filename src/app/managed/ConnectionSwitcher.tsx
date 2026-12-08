@@ -7,7 +7,7 @@ import {
   DropdownList,
   MenuToggle,
 } from "@patternfly/react-core";
-import { PlusCircleIcon, ServerIcon, SignOutAltIcon } from "@patternfly/react-icons";
+import { PlusCircleIcon, ServerIcon, SignOutAltIcon, UnlinkIcon } from "@patternfly/react-icons";
 import { connectionUrl } from "./connection";
 import { Connection, directoryPrefix, knownIds, listConnections } from "./connectionDirectory";
 import { useConnectionLinkGuard, useGuardedAction } from "./pendingDrafts";
@@ -16,6 +16,7 @@ import "./ConnectionSwitcher.css";
 interface Props {
   current?: Connection;
   onLogout?: () => void;
+  onLogoutAll?: () => void;
   busy?: boolean;
   onExpired?: () => void;
 }
@@ -25,7 +26,7 @@ const displayHost = ({ host }: Connection) =>
 const endpoint = (c: Connection) => `${displayHost(c)}:${c.port}`;
 const scope = ({ hub }: Connection) => (hub ? "Hub: " + hub : "Server admin");
 
-export const ConnectionSwitcher = ({ current, onLogout, onExpired, busy }: Props) => {
+export const ConnectionSwitcher = ({ current, onLogout, onLogoutAll, onExpired, busy }: Props) => {
   const [open, setOpen] = React.useState(false);
   const [revision, refresh] = React.useReducer((n) => n + 1, 0);
   const [list, setList] = React.useState<Awaited<ReturnType<typeof listConnections>> | null>(null);
@@ -51,7 +52,10 @@ export const ConnectionSwitcher = ({ current, onLogout, onExpired, busy }: Props
     };
   }, [open, revision, current?.connectionId, onExpired]);
 
-  if (!current && !open && !knownIds().length) return null;
+  const hasIndexedConnections = knownIds().length > 0;
+  const hasConnections = !!current || hasIndexedConnections;
+  const hasActions = !!current || (hasIndexedConnections && !!onLogoutAll);
+  if (!hasConnections && !open) return null;
   const toggle = (value: boolean) => {
     if (value) setList(null);
     setOpen(value);
@@ -72,6 +76,7 @@ export const ConnectionSwitcher = ({ current, onLogout, onExpired, busy }: Props
         isOpen={open}
         onOpenChange={toggle}
         onSelect={() => setOpen(false)}
+        shouldFocusToggleOnSelect
         className="se-connections__menu"
         isScrollable
         popperProps={{ position: "right", preventOverflow: true }}
@@ -120,24 +125,33 @@ export const ConnectionSwitcher = ({ current, onLogout, onExpired, busy }: Props
             )}
           </DropdownList>
         </DropdownGroup>
-        {current && <Divider />}
-        {current && (
+        {hasActions && <Divider />}
+        {hasActions && (
           <DropdownList aria-label="Connection actions">
-            <DropdownItem
-              component="a"
-              to={connectionUrl(null)}
-              onClick={guardLink}
-              icon={<PlusCircleIcon />}
-            >
-              Connect another server
-            </DropdownItem>
-            <DropdownItem
-              onClick={() => onLogout && guard(onLogout)}
-              isDisabled={busy}
-              icon={<SignOutAltIcon />}
-            >
-              Disconnect this connection
-            </DropdownItem>
+            {current && (
+              <>
+                <DropdownItem
+                  component="a"
+                  to={connectionUrl(null)}
+                  onClick={guardLink}
+                  icon={<PlusCircleIcon />}
+                >
+                  Connect another server
+                </DropdownItem>
+                <DropdownItem
+                  onClick={() => onLogout && guard(onLogout)}
+                  isDisabled={busy}
+                  icon={<SignOutAltIcon />}
+                >
+                  Disconnect this connection
+                </DropdownItem>
+              </>
+            )}
+            {hasIndexedConnections && onLogoutAll && (
+              <DropdownItem onClick={onLogoutAll} isDisabled={busy} icon={<UnlinkIcon />}>
+                Disconnect all connections
+              </DropdownItem>
+            )}
           </DropdownList>
         )}
       </Dropdown>

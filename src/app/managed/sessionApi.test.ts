@@ -83,6 +83,18 @@ describe("managed session API", () => {
     });
   });
 
+  it("uses the supplied connection ID for logout instead of the current one", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const id = "b".repeat(43);
+
+    await logout(id);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/connections/${id}/logout`, {
+      credentials: "same-origin",
+      method: "POST",
+    });
+  });
+
   it("throws a status-bearing error for failed requests", async () => {
     const fetchMock = vi
       .fn()

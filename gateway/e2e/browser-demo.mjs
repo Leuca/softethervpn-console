@@ -204,5 +204,11 @@ test('demo workflows stay in the browser and keep each sample server separate', 
   await row('ENGINEERING').waitFor();
   assert.equal(await row('OPERATIONS').count(), 0);
   assert.equal(await button('Create Virtual Hub').count(), 0);
+  await switcher('hq\\.vpn\\.example').click();
+  await menu('Disconnect all connections').click();
+  await page.getByRole('dialog', { name: /Disconnect all\?/ })
+    .getByRole('button', { name: 'Disconnect all', exact: true }).click();
+  await page.getByRole('heading', { name: 'Connect to demo server' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Open connections/ }).count(), 0);
   assert.deepEqual(unexpected, []);
 });

@@ -32,6 +32,9 @@ type AuthenticatedManagedSession = Extract<ManagedSession, { authenticated: true
 type ManagedLoginHints = Omit<ManagedLoginPayload, "password">;
 
 interface ManagedLoginFormProps {
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
+  loginDisabled?: boolean;
   onLogin: (session: AuthenticatedManagedSession) => void;
 }
 
@@ -141,7 +144,12 @@ const clearLoginHints = (): void => {
   }
 };
 
-const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLogin }) => {
+const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({
+  onLogin,
+  submitting,
+  setSubmitting,
+  loginDisabled,
+}) => {
   const [initialHints] = React.useState(() => (isDemo ? null : loadLoginHints()));
   const initialHost = isDemo ? demoProfiles.hq.host : (initialHints?.host ?? "");
   const [hubLogin, setHubLogin] = React.useState(Boolean(initialHints?.hub.trim()));
@@ -150,7 +158,6 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
   const [consentEndpoint, setConsentEndpoint] = React.useState(rememberedConsent);
   const [rememberServer, setRememberServer] = React.useState(initialHints !== null);
   const [advancedOpen, setAdvancedOpen] = React.useState(initialHints?.allowSelfSigned ?? false);
-  const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<LoginFailure | null>(null);
   const hostRef = React.useRef<HTMLInputElement>(null);
   const portRef = React.useRef<HTMLInputElement>(null);
@@ -210,7 +217,7 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) {
+    if (submitting || loginDisabled) {
       return;
     }
     setError(null);
@@ -250,8 +257,14 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
           });
         }
       })
-      .catch((e) => setError(describeLoginFailure(e, hubLogin)))
-      .finally(() => setSubmitting(false));
+      .catch((e) => {
+        loggedIn.current = false;
+        setError(describeLoginFailure(e, hubLogin));
+      })
+      .finally(() => {
+        // Successful login replaces the document; keep its controls disabled until then.
+        if (!loggedIn.current) setSubmitting(false);
+      });
   };
 
   const revalidate = () => {
@@ -513,7 +526,7 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({ onLog
           ref={submitRef}
           variant="primary"
           isLoading={submitting}
-          isDisabled={submitting}
+          isDisabled={submitting || loginDisabled}
           spinnerAriaValueText="Logging in"
         >
           Log in

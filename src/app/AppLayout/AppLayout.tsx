@@ -132,6 +132,7 @@ const AppLayout: React.FunctionComponent<IAppLayout> = ({ children }) => {
               current={managedSession.current}
               busy={managedSession.isLoggingOut}
               onLogout={managedSession.logout}
+              onLogoutAll={managedSession.confirmLogoutAll}
               onExpired={managedSession.expired}
             />
           )}

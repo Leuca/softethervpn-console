@@ -86,8 +86,8 @@ export const login = async (payload: ManagedLoginPayload): Promise<ManagedSessio
   return postJson<ManagedSession>("/login", payload);
 };
 
-export const logout = async (): Promise<void> => {
-  if (!connectionId) throw new Error("No managed connection selected.");
-  if (consoleMode === "demo") return (await loadDemo()).endDemoSession(connectionId);
-  return postJson<void>(`${connectionPath(connectionId)}/logout`);
+export const logout = async (id = connectionId): Promise<void> => {
+  if (!id) throw new Error("No managed connection selected.");
+  if (consoleMode === "demo") return (await loadDemo()).endDemoSession(id);
+  return postJson<void>(`${connectionPath(id)}/logout`);
 };

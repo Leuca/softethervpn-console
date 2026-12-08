@@ -30,7 +30,14 @@ const ManagedApp = () => {
   return (
     <div>
       Managed app
-      {session && <ConnectionSwitcher current={session.current} onExpired={session.expired} />}
+      {session && (
+        <ConnectionSwitcher
+          current={session.current}
+          onExpired={session.expired}
+          onLogoutAll={session.confirmLogoutAll}
+          busy={session.isLoggingOut}
+        />
+      )}
       <button type="button" onClick={session?.logout}>
         Log out
       </button>
@@ -161,8 +168,10 @@ describe("ManagedSessionGate", () => {
   });
 
   it("returns to the login form after logout", async () => {
+    const id = "a".repeat(43);
     getSessionMock.mockResolvedValue({
       authenticated: true,
+      connectionId: id,
       host: "vpn.example.com",
       port: 443,
       hub: "",
@@ -175,7 +184,79 @@ describe("ManagedSessionGate", () => {
     await user.click(await screen.findByRole("button", { name: "Log out" }));
 
     expect(logoutMock).toHaveBeenCalledOnce();
+    expect(logoutMock).toHaveBeenCalledWith(id);
     expect(await screen.findByRole("button", { name: "Log in" })).toBeInTheDocument();
     expect(screen.queryByText("Managed app")).not.toBeInTheDocument();
+  });
+
+  it("disconnects both sessions to the same server only after confirmation", async () => {
+    const a = {
+      authenticated: true,
+      host: "vpn.example.com",
+      port: 443,
+      hub: "",
+      connectionId: "a".repeat(43),
+    };
+    const b = { ...a, connectionId: "b".repeat(43) };
+    indexConnection(b.connectionId, true);
+    getSessionMock.mockImplementation(async (id) => (id === b.connectionId ? b : a));
+    logoutMock.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderGate();
+    const openConfirmation = async () => {
+      await user.click(await screen.findByRole("button", { name: /Switch connection: vpn/ }));
+      await user.click(screen.getByRole("menuitem", { name: "Disconnect all connections" }));
+      return screen.findByRole("dialog", { name: /Disconnect all\?/ });
+    };
+    expect(await openConfirmation()).toHaveAccessibleDescription(/unsaved changes in tabs/i);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(logoutMock).not.toHaveBeenCalled();
+    expect(knownIds()).toHaveLength(2);
+    await openConfirmation();
+    await user.click(screen.getByRole("button", { name: "Disconnect all" }));
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeInTheDocument();
+    expect(logoutMock).toHaveBeenCalledTimes(2);
+    expect(logoutMock).toHaveBeenCalledWith(a.connectionId);
+    expect(logoutMock).toHaveBeenCalledWith(b.connectionId);
+    expect(knownIds()).toEqual([]);
+  });
+
+  it("reports partial failure after signing out the current session and retries from login", async () => {
+    const a = {
+      authenticated: true,
+      host: "alpha.test",
+      port: 443,
+      hub: "",
+      connectionId: "a".repeat(43),
+    };
+    const b = { ...a, host: "beta.test", connectionId: "b".repeat(43) };
+    indexConnection(b.connectionId, true);
+    rememberPosition(b.connectionId, "/hubs/SALES", "?tab=users");
+    getSessionMock.mockImplementation(async (id) => (id === b.connectionId ? b : a));
+    logoutMock.mockImplementation(async (id) => {
+      if (id === b.connectionId) throw new Error("Offline");
+    });
+    const user = userEvent.setup();
+    renderGate();
+    const disconnectAll = async (label: RegExp) => {
+      await user.click(await screen.findByRole("button", { name: label }));
+      await user.click(screen.getByRole("menuitem", { name: "Disconnect all connections" }));
+      await user.click(await screen.findByRole("button", { name: "Disconnect all" }));
+    };
+    await screen.findByRole("button", { name: /Switch connection: alpha/ });
+    // Keep the current connection in the batch even without a directory entry.
+    localStorage.removeItem(directoryPrefix + a.connectionId);
+    await disconnectAll(/Switch connection: alpha/);
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Could not disconnect 1 of 2 connections. Try again."),
+    ).toBeInTheDocument();
+    expect(knownIds()).toEqual([b.connectionId]);
+    expect(new URL(connectionUrl(b.connectionId)).hash).toBe("#/hubs/SALES?tab=users");
+    logoutMock.mockClear().mockResolvedValue(undefined);
+    await disconnectAll(/Open connections/);
+    expect(logoutMock).toHaveBeenCalledExactlyOnceWith(b.connectionId);
+    expect(knownIds()).toEqual([]);
+    expect(new URL(connectionUrl(b.connectionId)).hash).toBe("");
   });
 });
