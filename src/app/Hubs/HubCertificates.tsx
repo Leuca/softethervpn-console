@@ -11,6 +11,7 @@ import {
   FlexItem,
   Form,
   FormGroup,
+  FormHelperText,
   HelperText,
   HelperTextItem,
   Modal,
@@ -456,9 +457,11 @@ const HubCertificates: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                 filenameAriaLabel="CA certificate file name"
               />
               {fileError && (
-                <HelperText>
-                  <HelperTextItem variant="error">{fileError}</HelperTextItem>
-                </HelperText>
+                <FormHelperText>
+                  <HelperText>
+                    <HelperTextItem variant="error">{fileError}</HelperTextItem>
+                  </HelperText>
+                </FormHelperText>
               )}
             </FormGroup>
           </Form>
@@ -636,9 +639,11 @@ const HubCertificates: React.FunctionComponent<{ hub: string }> = ({ hub }) => {
                   filenameAriaLabel="Revoked certificate file name"
                 />
                 {crlForm.certificateError && (
-                  <HelperText>
-                    <HelperTextItem variant="error">{crlForm.certificateError}</HelperTextItem>
-                  </HelperText>
+                  <FormHelperText>
+                    <HelperText>
+                      <HelperTextItem variant="error">{crlForm.certificateError}</HelperTextItem>
+                    </HelperText>
+                  </FormHelperText>
                 )}
               </FormGroup>
               <Flex gap={{ default: "gapMd" }} flexWrap={{ default: "wrap" }}>

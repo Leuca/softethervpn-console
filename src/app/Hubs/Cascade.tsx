@@ -18,6 +18,7 @@ import {
   FlexItem,
   Form,
   FormGroup,
+  FormHelperText,
   FormSelect,
   FormSelectOption,
   HelperText,
@@ -469,7 +470,7 @@ const ServerCertificateFields: React.FunctionComponent<{
     set("ServerCert_bin", undefined);
   };
   return (
-    <FormGroup label="Server certificate" fieldId={`${idPrefix}-servercert`}>
+    <FormGroup label="Server certificate" fieldId={`${idPrefix}-servercert`} isStack>
       <Checkbox
         id={`${idPrefix}-checkservercert`}
         label="Always verify the destination server certificate"
@@ -527,14 +528,16 @@ const ServerCertificateFields: React.FunctionComponent<{
             }}
             filenameAriaLabel="Server certificate file name"
           />
-          <HelperText>
-            <HelperTextItem variant={error ? "error" : "default"}>
-              {error ??
-                (reading
-                  ? "Reading destination certificate..."
-                  : "If pinned, the server must present exactly this certificate.")}
-            </HelperTextItem>
-          </HelperText>
+          <FormHelperText>
+            <HelperText>
+              <HelperTextItem variant={error ? "error" : "default"}>
+                {error ??
+                  (reading
+                    ? "Reading destination certificate..."
+                    : "If pinned, the server must present exactly this certificate.")}
+              </HelperTextItem>
+            </HelperText>
+          </FormHelperText>
         </>
       )}
     </FormGroup>
@@ -1011,13 +1014,15 @@ const AuthFields: React.FunctionComponent<{
   });
   const dropStatus = (kind: ClientFileKind) =>
     pending?.kind === kind && (
-      <HelperText>
-        <HelperTextItem variant={pending.file === null ? "error" : "default"} aria-live="polite">
-          {pending.file === null
-            ? (pending.error ?? `The dropped ${kind} file could not be opened.`)
-            : `Opening dropped ${kind} file...`}
-        </HelperTextItem>
-      </HelperText>
+      <FormHelperText>
+        <HelperText>
+          <HelperTextItem variant={pending.file === null ? "error" : "default"} aria-live="polite">
+            {pending.file === null
+              ? (pending.error ?? `The dropped ${kind} file could not be opened.`)
+              : `Opening dropped ${kind} file...`}
+          </HelperTextItem>
+        </HelperText>
+      </FormHelperText>
     );
 
   return (
@@ -1074,6 +1079,7 @@ const AuthFields: React.FunctionComponent<{
           <FormGroup
             label="Client certificate or PKCS #12 archive"
             isRequired
+            isStack
             fieldId={`${idPrefix}-cert`}
           >
             <FileUpload
@@ -1103,20 +1109,24 @@ const AuthFields: React.FunctionComponent<{
             />
             {dropStatus("certificate")}
             {certError && (
-              <HelperText>
-                <HelperTextItem variant="error">{certError}</HelperTextItem>
-              </HelperText>
+              <FormHelperText>
+                <HelperText>
+                  <HelperTextItem variant="error">{certError}</HelperTextItem>
+                </HelperText>
+              </FormHelperText>
             )}
             {globalThis.isSecureContext && globalThis.crypto?.subtle ? (
-              <Button
-                variant="secondary"
-                icon={<PlusCircleIcon />}
-                ref={generatorRef}
-                isDisabled={submitting || openingPkcs12}
-                onClick={onGenerate}
-              >
-                Generate certificate
-              </Button>
+              <Flex>
+                <Button
+                  variant="secondary"
+                  icon={<PlusCircleIcon />}
+                  ref={generatorRef}
+                  isDisabled={submitting || openingPkcs12}
+                  onClick={onGenerate}
+                >
+                  Generate certificate
+                </Button>
+              </Flex>
             ) : (
               <HelperText>
                 <HelperTextItem>
@@ -1158,9 +1168,11 @@ const AuthFields: React.FunctionComponent<{
                 />
                 {dropStatus("private key")}
                 {keyError && (
-                  <HelperText>
-                    <HelperTextItem variant="error">{keyError}</HelperTextItem>
-                  </HelperText>
+                  <FormHelperText>
+                    <HelperText>
+                      <HelperTextItem variant="error">{keyError}</HelperTextItem>
+                    </HelperText>
+                  </FormHelperText>
                 )}
               </FormGroup>
             </>

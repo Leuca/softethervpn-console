@@ -14,6 +14,7 @@ import {
   FlexItem,
   Form,
   FormGroup,
+  FormHelperText,
   FormSelect,
   FormSelectOption,
   HelperText,
@@ -391,18 +392,14 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
               <FormGroup
                 label="User certificate or PKCS #12 archive"
                 fieldId={`${idPrefix}-usercert`}
+                isStack
               >
-                <HelperText>
-                  <HelperTextItem>
-                    The user may connect only with an SSL client certificate that exactly matches
-                    the one registered here.
-                  </HelperTextItem>
-                </HelperText>
                 <FileUpload
                   id={`${idPrefix}-usercert`}
                   filename={certificateIsPkcs12 ? pkcs12Filename : certFilename}
-                  filenamePlaceholder="Drag and drop or upload a certificate, .p12, or .pfx file"
+                  filenamePlaceholder="No file"
                   browseButtonText="Upload"
+                  browseButtonAriaDescribedby={`${idPrefix}-usercert-help`}
                   hideDefaultPreview
                   onFileInputChange={readCertificateFile}
                   onClearClick={() => {
@@ -418,16 +415,18 @@ const UserSettingsModal: React.FunctionComponent<UserSettingsModalProps> = ({
                   }}
                   filenameAriaLabel="User certificate or PKCS #12 file name"
                 />
-                {!certificateIsPkcs12 && certError && (
+                <FormHelperText>
                   <HelperText>
-                    <HelperTextItem variant="error">{certError}</HelperTextItem>
+                    <HelperTextItem id={`${idPrefix}-usercert-help`}>
+                      The client certificate must match the one registered here. Accepted files:
+                      .cer, .crt, .cert, .pem, .p12, .pfx.
+                    </HelperTextItem>
+                    {!certificateIsPkcs12 && certError && (
+                      <HelperTextItem variant="error">{certError}</HelperTextItem>
+                    )}
                   </HelperText>
-                )}
-                <Flex
-                  gap={{ default: "gapSm" }}
-                  alignItems={{ default: "alignItemsCenter" }}
-                  style={{ marginBlockStart: "var(--pf-t--global--spacer--sm)" }}
-                >
+                </FormHelperText>
+                <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }}>
                   {canGenerate ? (
                     <Button
                       variant="secondary"
