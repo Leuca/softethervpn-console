@@ -13,9 +13,10 @@ This is the successor to [softethervpn-web-console](https://github.com/Leuca/sof
 PatternFly 6, React 19, TypeScript 5, and React Router 7.
 
 Before deploying, review the [support](docs/SUPPORT.md) and
-[versioning](docs/VERSIONING.md) policies. The
-[2.1.0 release notes](RELEASE_NOTES_2.1.0.md) cover what's new, upgrades, and
-rollback. When upgrading from 1.0.0, also read the
+[versioning](docs/VERSIONING.md) policies. For upgrade and rollback instructions,
+see the [2.2.0 candidate notes](RELEASE_NOTES_2.2.0.md) or the
+[2.1.0 stable release notes](RELEASE_NOTES_2.1.0.md).
+When upgrading from 1.0.0, also read the
 [2.0.0 release notes](RELEASE_NOTES_2.0.0.md).
 
 ## Screenshots
