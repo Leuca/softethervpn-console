@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LoginProbeError, createLoginProbe } from './loginProbe.js';
+import { UpstreamCertificateError } from './upstreamTls.js';
 
 const credentials = {
   host: 'vpn.example.com',
@@ -60,9 +61,7 @@ describe('SoftEther login probe', () => {
   });
 
   it('reports upstream certificate verification failures clearly', async () => {
-    const certificateError = Object.assign(new Error('certificate rejected'), {
-      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
-    });
+    const certificateError = new UpstreamCertificateError('certificate rejected');
     const probe = createLoginProbe(vi.fn().mockRejectedValue(certificateError));
 
     await expect(probe(credentials)).rejects.toEqual(

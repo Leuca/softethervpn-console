@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { buildGatewayServer } from '../dist/server.js';
+import { UpstreamCertificateError } from '../dist/upstreamTls.js';
 
 const position = (id) => 'softether-vpn-console.position.' + id;
 const saved = (page, id) => page.evaluate((key) => sessionStorage.getItem(key), position(id));
@@ -14,10 +15,14 @@ async function pauseNext(page, url) {
 }
 
 async function fixture(t) {
+  let rejectedPort;
   const gateway = buildGatewayServer({
     frontendRoot:
       process.env.FRONTEND_ROOT || fileURLToPath(new URL('../../dist/', import.meta.url)),
-    rpcForwarder: async (_session, body) => {
+    rpcForwarder: async (session, body) => {
+      if (session.port === rejectedPort) {
+        throw new UpstreamCertificateError('Invalid certificate purpose');
+      }
       const { id, method } = JSON.parse(body);
       return {
         statusCode: 200,
@@ -67,8 +72,98 @@ async function fixture(t) {
     await first.getByRole('menuitem', { name: 'Disconnect this connection' }).click();
     await first.getByRole('button', { name: 'Log in' }).waitFor();
   };
-  return { a, b, first, second, visit, disconnect, browser, origin, login };
+  return { a, b, first, second, visit, disconnect, browser, origin, login,
+    rejectCertificate(port) { rejectedPort = port; },
+  };
 }
+
+test('a TLS rejection warns both tabs on A and leaves B connected', { timeout: 30000 }, async (t) => {
+  const { a, b, first, second, visit, origin, rejectCertificate } = await fixture(t);
+  const third = await first.context().newPage();
+  for (const [tab, id] of [[first, a], [second, a], [third, b]]) {
+    await visit(tab, id, '#/settings/about');
+  }
+  rejectCertificate(443);
+  await first.evaluate(() => { location.hash = '#/settings/listeners'; });
+  for (const page of [first, second]) {
+    await page.getByText(/Server certificate could not be verified/).waitFor();
+    assert.equal(await page.getByLabel('Server host', { exact: true }).inputValue(), '127.0.0.1');
+  }
+  await third.getByRole('button', { name: /Switch connection: 127\.0\.0\.1:5555/ }).waitFor();
+  const status = await third.request.get(origin + '/api/connections/' + b + '/session');
+  assert.equal((await status.json()).authenticated, true);
+});
+
+test('strict recovery survives the reporting tab closing before its RPC response', { timeout: 30000 }, async (t) => {
+  const { a, b, first, second, visit, origin, rejectCertificate } = await fixture(t);
+  for (const page of [first, second]) await visit(page, a, '#/settings/about');
+  await second.evaluate(() => localStorage.setItem('softether-vpn-console.managed-login-hints',
+    JSON.stringify({ host: 'different.test', port: 5555, hub: 'OTHER', allowSelfSigned: true })));
+  const rejected = Promise.withResolvers();
+  await first.route('**/rpc', async route => {
+    try {
+      const response = await route.fetch();
+      assert.equal(response.headers()['x-gateway-connection'], 'certificate-unverified');
+      rejected.resolve();
+      // Do not deliver the gateway response to the page.
+    } catch (error) { rejected.reject(error); }
+  });
+  rejectCertificate(443);
+  await first.evaluate(() => { location.hash = '#/settings/listeners'; });
+  await rejected.promise;
+  await first.close();
+  await second.evaluate(() => { location.hash = '#/settings/listeners'; });
+  const checkRecovery = async () => {
+    await second.getByText(/Server certificate could not be verified/).waitFor();
+    assert.equal(await second.getByLabel('Server host', { exact: true }).inputValue(), '127.0.0.1');
+    assert.equal(await second.locator('#managed-login-allow-self-signed').isChecked(), false);
+  };
+  await checkRecovery();
+  await second.route(`**/api/connections/${a}/session`, route => route.fulfill({
+    status: 200, contentType: 'application/json', body: '{}',
+  }), { times: 1 });
+  await second.reload();
+  const retry = second.getByRole('button', { name: 'Retry session check' });
+  await retry.waitFor();
+  assert.equal(await second.getByLabel('Password', { exact: true }).count(), 0);
+  assert.equal(await second.evaluate(key => localStorage.getItem(key), 'softether-vpn-console.connection.' + a), 'recovery');
+  await retry.click();
+  await checkRecovery();
+  const status = await second.request.get(origin + '/api/connections/' + b + '/session');
+  assert.equal((await status.json()).authenticated, true);
+
+});
+
+test('disconnect all from B clears the failed endpoint in A and after reload', { timeout: 30000 }, async (t) => {
+  const { a, b, first: other, second, visit, origin, rejectCertificate } = await fixture(t);
+  await visit(second, a, '#/settings/about');
+  await visit(other, b, '#/settings/about');
+  rejectCertificate(443);
+  await second.evaluate(() => { location.hash = '#/settings/listeners'; });
+  await second.getByText(/Server certificate could not be verified/).waitFor();
+  await other.getByRole('button', { name: /Switch connection/ }).click();
+  await other.getByText('Checking connections...').waitFor({state: 'hidden'});
+  assert.equal(await other.getByRole('menuitem', {name: /127\.0\.0\.1:443/}).count(), 0);
+  await other.getByRole('menuitem', {name: 'Disconnect all connections'}).click();
+  await second.route(`**/api/connections/${a}/session`, route => route.fulfill({
+    status: 503, body: 'Unavailable',
+  }), { times: 1 });
+  await other.getByRole('dialog').getByRole('button', {name: 'Disconnect all', exact: true}).click();
+  await other.getByRole('button', {name: 'Log in', exact: true}).waitFor();
+  const retry = second.getByRole('button', {name: 'Retry session check'});
+  await retry.waitFor();
+  assert.equal(await second.getByLabel('Server host', {exact: true}).count(), 0);
+  assert.equal(await second.getByRole('button', {name: 'Log in', exact: true}).count(), 0);
+  await retry.click();
+  assert.equal(await second.getByLabel('Server host', {exact: true}).inputValue(), '');
+  assert.equal(await second.getByText(/Server certificate could not be verified/).count(), 0);
+  for (const id of [a, b]) {
+    assert.deepEqual(await (await second.request.get(origin + '/api/connections/' + id + '/session')).json(),
+      { authenticated: false });
+  }
+  await second.reload();
+  assert.equal(await second.getByLabel('Server host', {exact: true}).inputValue(), '');
+});
 
 test('disconnect removes A in both tabs without losing either location for B', async (t) => {
   const { a, b, first, second, visit, disconnect } = await fixture(t);
@@ -116,15 +211,26 @@ test('confirmed logout forgets navigation during revalidation', { timeout: 30000
   await visit(second, a, '#/hubs/PRIVATE?tab=groups');
   await second.getByRole('tab', { name: 'Users', exact: true }).waitFor();
   const held = await pauseNext(second, `**/api/connections/${a}/session`);
-  await disconnect();
-  const check = await held.request;
-  await second.getByRole('tab', { name: 'Users', exact: true }).click();
-  await second.waitForFunction(
-    (key) => sessionStorage.getItem(key) === '#/hubs/PRIVATE?tab=users',
-    position(a),
-  );
-  await check.continue();
-  await second.getByRole('button', { name: 'Log in' }).waitFor();
+  // Only the session check should confirm logout in this scenario, not a tab's data RPC.
+  const resumeRpc = Promise.withResolvers();
+  await second.route(`**/api/connections/${a}/rpc`, async route => {
+    await resumeRpc.promise;
+    await route.continue();
+  });
+  try {
+    await disconnect();
+    const check = await held.request;
+    await second.getByRole('tab', { name: 'Users', exact: true }).click();
+    await second.waitForFunction(
+      (key) => sessionStorage.getItem(key) === '#/hubs/PRIVATE?tab=users',
+      position(a),
+    );
+    await check.continue();
+    await second.getByRole('button', { name: 'Log in' }).waitFor();
+  } finally {
+    resumeRpc.resolve();
+    await second.unrouteAll({ behavior: 'wait' });
+  }
   assert.equal(await saved(second, a), null);
   assert.equal(await saved(second, b), '#/settings/listeners');
 });

@@ -2,6 +2,11 @@
 const selected = new URLSearchParams(window.location.search).get("connection");
 export const validId = /^[A-Za-z0-9_-]{43}$/;
 export const connectionId = selected && validId.test(selected) ? selected : null;
+export const connectionEndedEvent = "softether-managed-connection-ended";
+export type ConnectionEndedDetail = {
+  id: string;
+  reason: "inactive" | "certificate-unverified";
+};
 export const connectionPath = (id: string) => {
   if (!validId.test(id)) throw new Error("Invalid managed connection ID.");
   return `/api/connections/${id}`;

@@ -11,6 +11,22 @@ const credentials: SessionCredentials = {
 };
 
 describe('SessionStore', () => {
+  it('bounds recovery records without blocking new logins or extending expiry', () => {
+    let now = 0;
+    const store = new SessionStore({ maxSessions: 1, ttlMs: 100, now: () => now });
+    try {
+      const a = store.create(credentials);
+      store.rejectCertificate(a.id);
+      expect(store.owned(a.owner, a.id)).toBeUndefined();
+      const b = store.create(credentials);
+      now = 90;
+      store.rejectCertificate(b.id);
+      expect(store.recovery(a.owner, a.id)).toBeUndefined();
+      expect(store.recovery(b.owner, b.id)).toEqual({ host: credentials.host, port: 443, hub: 'DEFAULT' });
+      now = 100;
+      expect(store.recovery(b.owner, b.id)).toBeUndefined();
+    } finally { store.clear(); }
+  });
   it.each([0, 1.5, Infinity])('rejects invalid session capacity %s', (maxSessions) => {
     expect(() => new SessionStore({ maxSessions })).toThrow('positive integer');
   });

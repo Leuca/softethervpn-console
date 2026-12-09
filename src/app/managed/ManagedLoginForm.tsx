@@ -32,6 +32,7 @@ type AuthenticatedManagedSession = Extract<ManagedSession, { authenticated: true
 type ManagedLoginHints = Omit<ManagedLoginPayload, "password">;
 
 interface ManagedLoginFormProps {
+  recovery?: Pick<ManagedLoginHints, "host" | "port" | "hub"> | null;
   submitting: boolean;
   setSubmitting: (value: boolean) => void;
   loginDisabled?: boolean;
@@ -149,14 +150,17 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({
   submitting,
   setSubmitting,
   loginDisabled,
+  recovery,
 }) => {
-  const [initialHints] = React.useState(() => (isDemo ? null : loadLoginHints()));
+  const [initialHints] = React.useState(() =>
+    recovery ? { ...recovery, allowSelfSigned: false } : isDemo ? null : loadLoginHints(),
+  );
   const initialHost = isDemo ? demoProfiles.hq.host : (initialHints?.host ?? "");
   const [hubLogin, setHubLogin] = React.useState(Boolean(initialHints?.hub.trim()));
   const [hubDraft, setHubDraft] = React.useState(initialHints?.hub ?? "");
   const rememberedConsent = initialHints?.allowSelfSigned ? tlsEndpoint(initialHints) : null;
   const [consentEndpoint, setConsentEndpoint] = React.useState(rememberedConsent);
-  const [rememberServer, setRememberServer] = React.useState(initialHints !== null);
+  const [rememberServer, setRememberServer] = React.useState(!recovery && initialHints !== null);
   const [advancedOpen, setAdvancedOpen] = React.useState(initialHints?.allowSelfSigned ?? false);
   const [error, setError] = React.useState<LoginFailure | null>(null);
   const hostRef = React.useRef<HTMLInputElement>(null);
@@ -246,7 +250,7 @@ const SecureLoginForm: React.FunctionComponent<ManagedLoginFormProps> = ({
         if (session.authenticated) {
           if (!isDemo) {
             if (rememberServer) saveLoginHints(payload);
-            else clearLoginHints();
+            else if (!recovery) clearLoginHints();
           }
           loggedIn.current = true;
           onLogin(session);

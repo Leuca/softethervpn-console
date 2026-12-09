@@ -1,7 +1,12 @@
 // Import the vpnrpc.ts RPC stub.
 import * as VPN from "vpnrpc/dist/vpnrpc";
 import { consoleMode, loadDemo } from "@app/consoleMode";
-import { connectionId, connectionPath } from "@app/managed/connection";
+import {
+  connectionEndedEvent,
+  connectionId,
+  connectionPath,
+  type ConnectionEndedDetail,
+} from "@app/managed/connection";
 
 const isTransientLoadFailure = (error: unknown): boolean => {
   const message = String(error);
@@ -38,8 +43,11 @@ const startupReads = new Set([
 ]);
 
 class ManagedTransport extends VPN.JsonRpcClient {
+  constructor(private readonly id: string) {
+    super(`${connectionPath(id)}/rpc`, {}, true, false);
+  }
+
   override async CallInternalAsync(method: string, params: unknown): Promise<string> {
-    if (!startupReads.has(method)) return super.CallInternalAsync(method, params);
     // The SDK discards headers on non-2xx responses. Keep its RPC encoding and error decoding.
     const body = VPN.JsonRpcClient.ObjectToJson(new VPN.JsonRpcRequest(method, params, "1"));
     const response = await fetch(this.BaseUrl, {
@@ -50,19 +58,35 @@ class ManagedTransport extends VPN.JsonRpcClient {
       headers: { "Content-Type": "application/json" },
       body,
     });
-    if (response.status === 503 && response.headers.get("X-Gateway-Admission") === "busy") {
+    if (
+      startupReads.has(method) &&
+      response.status === 503 &&
+      response.headers.get("X-Gateway-Admission") === "busy"
+    ) {
       await response.body?.cancel();
       throw admissionBusy;
     }
-    if (!response.ok)
+    if (!response.ok) {
+      const reason = response.headers.get("X-Gateway-Connection");
+      if (
+        (response.status === 502 && reason === "certificate-unverified") ||
+        (response.status === 401 && reason === "inactive")
+      ) {
+        window.dispatchEvent(
+          new CustomEvent<ConnectionEndedDetail>(connectionEndedEvent, {
+            detail: { id: this.id, reason },
+          }),
+        );
+      }
       throw new VPN.HttpClientException(`HTTP Error: ${response.status} ${response.statusText}`);
+    }
     return response.text();
   }
 }
 
 export const createManagedRpc = (id: string | null): VPN.VpnServerRpc => {
   const stub = new VPN.VpnServerRpc();
-  const transport = id ? new ManagedTransport(`${connectionPath(id)}/rpc`, {}, true, false) : null;
+  const transport = id ? new ManagedTransport(id) : null;
   stub.CallAsync = (method, params) => {
     if (!transport) return Promise.reject(new Error("No managed connection selected."));
     return transport.CallAsync(method, params);

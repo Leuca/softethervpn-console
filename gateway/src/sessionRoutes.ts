@@ -1,17 +1,10 @@
 import { FastifyPluginAsync } from 'fastify';
 import { LoginProbe, LoginProbeError } from './loginProbe.js';
 import { LoginRateLimiter } from './loginRateLimit.js';
-import { SESSION_COOKIE } from './sessionCookie.js';
+import { cookieOptions, SESSION_COOKIE } from './sessionCookie.js';
 import { LoginCredentials, SessionCapacityError, SessionStore } from './sessions.js';
 import { UpstreamResolutionError, UpstreamResolver } from './upstreamResolution.js';
 import { UpstreamBusyError, withUpstreamSlot } from './upstreamAdmission.js';
-
-const cookieOptions = (id: string) => ({
-  httpOnly: true,
-  path: `/api/connections/${id}`,
-  sameSite: 'strict' as const,
-  secure: 'auto' as const,
-});
 
 interface SessionRoutesOptions {
   loginRateLimiter?: LoginRateLimiter;
@@ -112,7 +105,7 @@ export const registerSessionRoutes: FastifyPluginAsync<SessionRoutesOptions> = a
     const session = options.sessions.owned(request.cookies[SESSION_COOKIE], id);
 
     if (!session) {
-      return { authenticated: false };
+      return { authenticated: false, certificateRecovery: options.sessions.recovery(request.cookies[SESSION_COOKIE], id) };
     }
 
     return {
@@ -126,7 +119,8 @@ export const registerSessionRoutes: FastifyPluginAsync<SessionRoutesOptions> = a
 
   server.post<{ Params: { id: string } }>('/api/connections/:id/logout', async (request, reply) => {
     const { id } = request.params;
-    if (options.sessions.owned(request.cookies[SESSION_COOKIE], id)) {
+    const owner = request.cookies[SESSION_COOKIE];
+    if (options.sessions.owned(owner, id) || options.sessions.recovery(owner, id)) {
       options.sessions.delete(id);
       reply.clearCookie(SESSION_COOKIE, cookieOptions(id));
     }

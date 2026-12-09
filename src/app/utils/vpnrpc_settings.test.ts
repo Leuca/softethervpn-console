@@ -52,20 +52,24 @@ it("does not retry an upstream 503 or replay a managed write", async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
   vi.stubGlobal("fetch", fetch);
   await expect(rpc.GetCaps()).rejects.toThrow(/503/);
-  const post = vi
-    .spyOn(VPN.HttpClient.prototype, "PostAsync")
-    .mockRejectedValue(new Error("HTTP Error: 503"));
   await expect(rpc.CallAsync("SetHub", {})).rejects.toThrow(/503/);
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.map(([, request]) => JSON.parse(request.body).method)).toEqual([
+    "GetCaps",
+    "SetHub",
+  ]);
 });
 
 it("does not log raw RPC requests or responses in development", async () => {
   vi.stubEnv("NODE_ENV", "development");
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  const post = vi.spyOn(VPN.HttpClient.prototype, "PostAsync").mockResolvedValue({
-    Body: JSON.stringify({ jsonrpc: "2.0", id: "1", result: { value: "dummy response" } }),
-  });
+  const post = vi
+    .fn()
+    .mockResolvedValue(
+      new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: "1", result: { value: "dummy response" } }),
+      ),
+    );
+  vi.stubGlobal("fetch", post);
   const { createManagedRpc } = await import("./vpnrpc_settings");
   const id = "a".repeat(43);
 
@@ -75,7 +79,7 @@ it("does not log raw RPC requests or responses in development", async () => {
     },
   );
   expect(post).toHaveBeenCalledOnce();
-  expect(JSON.parse(post.mock.calls[0][2])).toMatchObject({
+  expect(JSON.parse(post.mock.calls[0][1].body)).toMatchObject({
     method: "Test",
     params: { value: "dummy request" },
   });

@@ -16,7 +16,14 @@ import {
   StackItem,
 } from "@patternfly/react-core";
 import { ManagedLoginForm } from "./ManagedLoginForm";
-import { connectionId, forgetPosition, openConnection, validId } from "./connection";
+import {
+  connectionEndedEvent,
+  connectionId,
+  forgetPosition,
+  openConnection,
+  validId,
+  type ConnectionEndedDetail,
+} from "./connection";
 import {
   directoryPrefix,
   forgetUnindexedPositions,
@@ -53,42 +60,64 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
   const isDemo = consoleMode === "demo";
   const [session, setSession] = React.useState<ManagedSession | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const checkVersion = React.useRef(0);
+  const loggedOut = React.useRef(false);
+  const recovery = session?.authenticated === false ? session.certificateRecovery : undefined;
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
   const [isLoggingIn, setIsLoggingIn] = React.useState(false);
   const [logoutError, setLogoutError] = React.useState<string | null>(null);
   const [confirmingLogoutAll, setConfirmingLogoutAll] = React.useState(false);
   const logoutAllTitle = React.useId();
 
-  React.useEffect(() => {
-    let active = true;
-
+  const checkSession = React.useCallback((blocking: boolean) => {
+    if (loggedOut.current) return;
+    const version = ++checkVersion.current;
+    if (blocking) {
+      setError(null);
+      setSession(null);
+    }
     getSession()
       .then((nextSession) => {
-        if (active) {
-          if (nextSession.authenticated) indexConnection(nextSession.connectionId, true);
-          else if (connectionId) indexConnection(connectionId, false);
-          setSession(nextSession);
-          setError(null);
+        if (version !== checkVersion.current) return;
+        if (nextSession.authenticated) indexConnection(nextSession.connectionId, true);
+        else if (connectionId) {
+          indexConnection(connectionId, nextSession.certificateRecovery ? "recovery" : false);
+          loggedOut.current = !nextSession.certificateRecovery;
         }
+        setSession(nextSession);
+        setError(null);
       })
       .catch((e) => {
-        if (active) {
-          setSession({ authenticated: false });
+        if (version === checkVersion.current) {
+          // A failed background check is not proof of logout, or permission to offer login.
+          setSession((current) => (current?.authenticated ? current : null));
           setError(e instanceof Error ? e.message : String(e));
         }
       });
-
-    return () => {
-      active = false;
-    };
   }, []);
+  React.useEffect(() => {
+    checkSession(true);
+    return () => {
+      checkVersion.current += 1;
+    };
+  }, [checkSession]);
 
   const handleLogin = (nextSession: AuthenticatedManagedSession) => {
     indexConnection(nextSession.connectionId, true);
     openConnection(nextSession.connectionId);
   };
 
-  const expired = React.useCallback(() => setSession({ authenticated: false }), []);
+  const expired = React.useCallback(() => checkSession(true), [checkSession]);
+
+  React.useEffect(() => {
+    const ended = (event: Event) => {
+      const { id } = (event as CustomEvent<ConnectionEndedDetail>).detail;
+      if (id !== connectionId) return;
+      checkSession(!recovery);
+    };
+    window.addEventListener(connectionEndedEvent, ended);
+    return () => window.removeEventListener(connectionEndedEvent, ended);
+  }, [checkSession, recovery]);
 
   const disconnect = async (ids: string[]) => {
     if (isLoggingOut || !ids.length) return;
@@ -98,11 +127,12 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
       ids.map(async (id) => {
         await logout(id);
         indexConnection(id, false);
-        setSession((current) =>
-          current?.authenticated && current.connectionId === id
-            ? { authenticated: false }
-            : current,
-        );
+        if (connectionId === id) {
+          loggedOut.current = true;
+          ++checkVersion.current;
+          setError(null);
+          setSession({ authenticated: false });
+        }
       }),
     );
     const failures = results.filter((result) => result.status === "rejected");
@@ -127,44 +157,36 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
   const cancelLogoutAll = () => setConfirmingLogoutAll(false);
   const handleLogoutAll = () => {
     cancelLogoutAll();
-    const ids = new Set(knownIds());
+    const ids = new Set(knownIds(true));
+    if (connectionId && recovery) ids.add(connectionId);
     if (session?.authenticated) ids.add(session.connectionId);
     void disconnect(Array.from(ids));
   };
 
   React.useEffect(() => {
-    let live = true;
     const removed = (event: StorageEvent) => {
-      if (event.newValue !== null || !event.key?.startsWith(directoryPrefix)) return;
+      if (
+        (event.newValue !== null && event.newValue !== "recovery") ||
+        !event.key?.startsWith(directoryPrefix)
+      )
+        return;
       if (event.storageArea !== window.localStorage) return;
       const id = event.key.slice(directoryPrefix.length);
       if (!validId.test(id)) return;
       // Each tab has its own resume history, regardless of the connection it is showing.
       forgetPosition(id);
-      if (!session?.authenticated || session.connectionId !== id) return;
-      void getSession()
-        .then((next) => {
-          if (live && !next.authenticated) {
-            // Navigation may have saved a newer location while the session check was pending.
-            forgetPosition(id);
-            setSession(next);
-          }
-        })
-        .catch(() => {
-          /* A storage notification is not proof of logout. */
-        });
+      if (connectionId === id) checkSession(!!recovery);
     };
     window.addEventListener("storage", removed);
     window.addEventListener("pageshow", forgetUnindexedPositions);
     forgetUnindexedPositions();
     return () => {
-      live = false;
       window.removeEventListener("storage", removed);
       window.removeEventListener("pageshow", forgetUnindexedPositions);
     };
-  }, [session]);
+  }, [checkSession, recovery]);
 
-  if (session === null) {
+  if (session === null && error === null) {
     return (
       <Bullseye>
         <Spinner size="xl" aria-label="Loading managed session" />
@@ -215,7 +237,7 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
     </>
   );
 
-  if (!session.authenticated) {
+  if (!session?.authenticated) {
     return (
       <div className="se-managed-login">
         <header className="se-managed-login__bar">
@@ -234,7 +256,13 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
             <Content component="h1">
               {isDemo ? "Connect to demo server" : "Connect to server"}
             </Content>
-            <ConnectionSwitcher busy={isLoggingIn || isLoggingOut} onLogoutAll={confirmLogoutAll} />
+            {session !== null && (
+              <ConnectionSwitcher
+                hasRecovery={!!recovery}
+                busy={isLoggingIn || isLoggingOut}
+                onLogoutAll={confirmLogoutAll}
+              />
+            )}
           </div>
           <Stack hasGutter>
             {isDemo && (
@@ -251,14 +279,32 @@ const ManagedSessionGate: React.FunctionComponent<ManagedSessionGateProps> = ({ 
                 </Alert>
               </StackItem>
             )}
-            <StackItem>
-              <ManagedLoginForm
-                onLogin={handleLogin}
-                submitting={isLoggingIn}
-                setSubmitting={setIsLoggingIn}
-                loginDisabled={isLoggingOut}
-              />
-            </StackItem>
+            {recovery && (
+              <StackItem>
+                <Alert variant="warning" title="Server certificate could not be verified" isInline>
+                  This connection was closed. Verify the server address and certificate before
+                  signing in again.
+                </Alert>
+              </StackItem>
+            )}
+            {session === null ? (
+              <StackItem>
+                <Button variant="primary" onClick={expired}>
+                  Retry session check
+                </Button>
+              </StackItem>
+            ) : (
+              <StackItem>
+                <ManagedLoginForm
+                  key={recovery ? "recovery" : "login"}
+                  recovery={recovery}
+                  onLogin={handleLogin}
+                  submitting={isLoggingIn}
+                  setSubmitting={setIsLoggingIn}
+                  loginDisabled={isLoggingOut}
+                />
+              </StackItem>
+            )}
           </Stack>
         </main>
         {logoutFeedback}

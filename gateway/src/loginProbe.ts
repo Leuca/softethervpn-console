@@ -1,16 +1,9 @@
 import { RpcForwarder } from './rpcProxy.js';
 import { SessionCredentials } from './sessions.js';
+import { UpstreamCertificateError } from './upstreamTls.js';
 
 const PROBE_VALUE = 42;
 const PROBE_BUDGET = { maxBytes: 16 * 1024, deadlineMs: 15_000 };
-const TLS_ERROR_CODES = new Set([
-  'CERT_HAS_EXPIRED',
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-]);
 const PROBE_REQUEST = JSON.stringify({
   jsonrpc: '2.0',
   method: 'Test',
@@ -35,19 +28,12 @@ export class LoginProbeError extends Error {
   }
 }
 
-const isTlsVerificationError = (error: unknown): boolean => {
-  if (!error || typeof error !== 'object' || !('code' in error)) {
-    return false;
-  }
-  return TLS_ERROR_CODES.has(String(error.code));
-};
-
 export const createLoginProbe = (forward: RpcForwarder): LoginProbe => async (credentials) => {
   let response;
   try {
     response = await forward(credentials, PROBE_REQUEST, PROBE_BUDGET);
   } catch (error) {
-    if (isTlsVerificationError(error)) {
+    if (error instanceof UpstreamCertificateError) {
       throw new LoginProbeError(
         'The server certificate could not be verified. Check the server address and certificate, or allow self-signed certificates for a trusted private server.',
         502,

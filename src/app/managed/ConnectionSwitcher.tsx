@@ -19,6 +19,7 @@ interface Props {
   onLogoutAll?: () => void;
   busy?: boolean;
   onExpired?: () => void;
+  hasRecovery?: boolean;
 }
 
 const displayHost = ({ host }: Connection) =>
@@ -26,7 +27,14 @@ const displayHost = ({ host }: Connection) =>
 const endpoint = (c: Connection) => `${displayHost(c)}:${c.port}`;
 const scope = ({ hub }: Connection) => (hub ? "Hub: " + hub : "Server admin");
 
-export const ConnectionSwitcher = ({ current, onLogout, onLogoutAll, onExpired, busy }: Props) => {
+export const ConnectionSwitcher = ({
+  current,
+  onLogout,
+  onLogoutAll,
+  onExpired,
+  busy,
+  hasRecovery,
+}: Props) => {
   const [open, setOpen] = React.useState(false);
   const [revision, refresh] = React.useReducer((n) => n + 1, 0);
   const [list, setList] = React.useState<Awaited<ReturnType<typeof listConnections>> | null>(null);
@@ -52,7 +60,7 @@ export const ConnectionSwitcher = ({ current, onLogout, onLogoutAll, onExpired, 
     };
   }, [open, revision, current?.connectionId, onExpired]);
 
-  const hasIndexedConnections = knownIds().length > 0;
+  const hasIndexedConnections = hasRecovery || knownIds(true).length > 0;
   const hasConnections = !!current || hasIndexedConnections;
   const hasActions = !!current || (hasIndexedConnections && !!onLogoutAll);
   if (!hasConnections && !open) return null;

@@ -9,7 +9,7 @@ export const forgetUnindexedPositions = () => {
     for (const key of Object.keys(sessionStorage)) {
       if (!key.startsWith(positionPrefix)) continue;
       const id = key.slice(positionPrefix.length);
-      if (validId.test(id) && localStorage.getItem(directoryPrefix + id) === null) {
+      if (validId.test(id) && localStorage.getItem(directoryPrefix + id) !== "1") {
         forgetPosition(id);
       }
     }
@@ -19,21 +19,24 @@ export const forgetUnindexedPositions = () => {
 };
 
 // One key per ID avoids lost updates between tabs. Labels and credentials stay out of storage.
-export const indexConnection = (id: string, active: boolean) => {
+export const indexConnection = (id: string, active: boolean | "recovery") => {
   if (!validId.test(id)) return;
-  if (!active) forgetPosition(id);
+  if (active !== true) forgetPosition(id);
   try {
-    if (active) localStorage.setItem(directoryPrefix + id, "1");
+    if (active) localStorage.setItem(directoryPrefix + id, active === true ? "1" : active);
     else localStorage.removeItem(directoryPrefix + id);
   } catch {
     // Direct connection URLs still work when browser storage is unavailable.
   }
 };
 
-export const knownIds = (): string[] => {
+export const knownIds = (includeRecovery = false): string[] => {
   try {
     return Object.keys(localStorage)
-      .filter((key) => key.startsWith(directoryPrefix))
+      .filter(
+        (key) =>
+          key.startsWith(directoryPrefix) && (includeRecovery || localStorage.getItem(key) === "1"),
+      )
       .map((key) => key.slice(directoryPrefix.length))
       .filter((id) => validId.test(id));
   } catch {
@@ -43,15 +46,16 @@ export const knownIds = (): string[] => {
 
 export const listConnections = async (currentId?: string, onExpired?: () => void) => {
   let unavailable = false;
-  const ids = new Set(knownIds());
+  const ids = new Set(knownIds(true));
   if (currentId) ids.add(currentId);
   const results = await Promise.all(
     Array.from(ids, async (id) => {
       try {
         const session = await getSession(id);
         if (session.authenticated === false) {
-          indexConnection(id, false);
-          if (id === currentId) onExpired?.();
+          if (id === currentId && onExpired) onExpired();
+          else if (localStorage.getItem(directoryPrefix + id) !== null)
+            indexConnection(id, session.certificateRecovery ? "recovery" : false);
         } else if (session.authenticated === true && session.connectionId === id) {
           return session;
         } else {

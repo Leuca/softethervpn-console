@@ -1,9 +1,11 @@
 import { RequestOptions, request as httpsRequest } from 'node:https';
 import { LookupFunction } from 'node:net';
+import { TLSSocket } from 'node:tls';
 import { FastifyPluginAsync } from 'fastify';
 import { SESSION_COOKIE } from './sessionCookie.js';
 import { SessionCredentials, SessionStore } from './sessions.js';
 import { UpstreamBusyError, withUpstreamSlot } from './upstreamAdmission.js';
+import { UpstreamCertificateError } from './upstreamTls.js';
 
 const RPC_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const RPC_BUDGET = { maxBytes: 16 * 1024 * 1024, deadlineMs: 6 * 60 * 1000 };
@@ -83,7 +85,12 @@ export const forwardRpcRequest: RpcForwarder = (session, body, budget = RPC_BUDG
     const timedOut = () => fail(new Error('SoftEther JSON-RPC request timed out.'));
     const deadline = setTimeout(timedOut, budget.deadlineMs);
 
-    upstream.on('error', fail);
+    upstream.on('error', error => {
+      const socket = upstream.socket;
+      fail(!session.allowSelfSigned && socket instanceof TLSSocket && socket.authorizationError
+        ? new UpstreamCertificateError('Upstream certificate verification failed.', { cause: error })
+        : error);
+    });
     upstream.setTimeout(RPC_IDLE_TIMEOUT_MS, timedOut);
     upstream.once('response', (response) => {
       let bytes = 0;
@@ -124,10 +131,16 @@ export const registerRpcProxy: FastifyPluginAsync<RpcProxyOptions> = async (serv
   server.post<{ Body: unknown; Params: { id: string } }>(
     '/api/connections/:id/rpc',
     async (request, reply) => {
-      const session = options.sessions.owned(request.cookies[SESSION_COOKIE], request.params.id);
+      const owner = request.cookies[SESSION_COOKIE];
+      const id = request.params.id;
+      const session = options.sessions.owned(owner, id);
+      const certificateFailure = () => reply.header('X-Gateway-Connection', 'certificate-unverified')
+        .code(502).send({ error: 'The server certificate could not be verified.' });
 
       if (!session) {
-        return reply.code(401).send({ error: 'Authentication required.' });
+        if (options.sessions.recovery(owner, id)) return certificateFailure();
+        return reply.header('X-Gateway-Connection', 'inactive')
+          .code(401).send({ error: 'Authentication required.' });
       }
 
       const body = typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
@@ -145,6 +158,12 @@ export const registerRpcProxy: FastifyPluginAsync<RpcProxyOptions> = async (serv
         if (error instanceof UpstreamBusyError) {
           return reply.header('Retry-After', '1').header('X-Gateway-Admission', 'busy')
             .code(503).send({ error: error.message });
+        }
+        if (!session.allowSelfSigned && error instanceof UpstreamCertificateError) {
+          options.sessions.rejectCertificate(id);
+          if (options.sessions.recovery(owner, id)) return certificateFailure();
+          return reply.header('X-Gateway-Connection', 'inactive')
+            .code(401).send({ error: 'Authentication required.' });
         }
         return reply
           .code(502)

@@ -9,9 +9,12 @@ export interface ManagedLoginPayload {
   allowSelfSigned: boolean;
 }
 
+export type CertificateRecovery = Pick<ManagedLoginPayload, "host" | "port" | "hub">;
+
 export type ManagedSession =
   | {
       authenticated: false;
+      certificateRecovery?: CertificateRecovery;
     }
   | {
       authenticated: true;
@@ -71,10 +74,40 @@ const postJson = <T>(path: string, body?: unknown): Promise<T> =>
         },
   );
 
+const isEndpoint = (value: unknown): value is CertificateRecovery => {
+  if (!value || typeof value !== "object") return false;
+  const { host, port, hub } = value as Partial<CertificateRecovery>;
+  return (
+    typeof host === "string" &&
+    host.trim() !== "" &&
+    typeof port === "number" &&
+    Number.isInteger(port) &&
+    port > 0 &&
+    port <= 65535 &&
+    typeof hub === "string"
+  );
+};
+
+const isSessionStatus = (value: unknown, id: string): value is ManagedSession => {
+  if (!value || typeof value !== "object" || !("authenticated" in value)) return false;
+  if (value.authenticated === false) {
+    return !("certificateRecovery" in value) || isEndpoint(value.certificateRecovery);
+  }
+  return (
+    value.authenticated === true &&
+    "connectionId" in value &&
+    value.connectionId === id &&
+    isEndpoint(value)
+  );
+};
+
 export const getSession = async (id = connectionId): Promise<ManagedSession> => {
   if (!id) return { authenticated: false };
   if (consoleMode === "demo") return (await loadDemo()).getDemoSession(id);
-  return requestJson<ManagedSession>(`${connectionPath(id)}/session`, { cache: "no-store" });
+  const status = await requestJson<unknown>(`${connectionPath(id)}/session`, { cache: "no-store" });
+  if (!isSessionStatus(status, id))
+    throw new Error("The gateway returned an invalid session status.");
+  return status;
 };
 
 export const login = async (payload: ManagedLoginPayload): Promise<ManagedSession> => {

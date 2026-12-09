@@ -3,6 +3,7 @@ import { buildGatewayServer } from './server.js';
 import { buildRpcRequestOptions } from './rpcProxy.js';
 import { GatewaySession } from './sessions.js';
 import { UpstreamResolver } from './upstreamResolution.js';
+import { UpstreamCertificateError } from './upstreamTls.js';
 
 const loginPayload = {
   host: 'vpn.example.com',
@@ -84,7 +85,9 @@ describe('gateway RPC proxy', () => {
   });
 
   it('keeps the session available after a transient upstream failure', async () => {
-    const forward = vi.fn().mockRejectedValue(new Error('connection failed'));
+    const forward = vi.fn().mockRejectedValue(Object.assign(new Error('connection reset'), {
+      code: 'ECONNRESET',
+    }));
     const server = buildGatewayServer({
       loginProbe: vi.fn().mockResolvedValue(undefined),
       rpcForwarder: forward,
@@ -92,7 +95,9 @@ describe('gateway RPC proxy', () => {
     });
 
     try {
-      const login = await server.inject({ method: 'POST', url: '/login', payload: loginPayload });
+      const login = await server.inject({
+        method: 'POST', url: '/login', payload: { ...loginPayload, allowSelfSigned: false },
+      });
       const cookie = login.headers['set-cookie'] as string;
       const failedRpc = await server.inject({
         method: 'POST',
@@ -111,6 +116,90 @@ describe('gateway RPC proxy', () => {
         error: 'Unable to reach the selected SoftEther VPN Server.',
       });
       expect(session.json()).toEqual(login.json());
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('returns inactive when logout completes before TLS rejects an in-flight RPC', async () => {
+    let signal!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { signal = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const server = buildGatewayServer({
+      loginProbe: async () => {}, upstreamResolver,
+      rpcForwarder: async () => { signal(); await held; throw new UpstreamCertificateError(); },
+    });
+    try {
+      const login = await server.inject({ method: 'POST', url: '/login', payload: { ...loginPayload, allowSelfSigned: false } });
+      const url = '/api/connections/' + login.json().connectionId;
+      const headers = { cookie: login.headers['set-cookie'] as string };
+      const pending = server.inject({ method: 'POST', url: url + '/rpc', headers, payload: { method: 'Test' } }).then(r => r);
+      await started;
+      expect((await server.inject({ method: 'POST', url: url + '/logout', headers })).statusCode).toBe(204);
+      release();
+      const late = await pending;
+      expect(late.statusCode).toBe(401);
+      expect(late.headers['x-gateway-connection']).toBe('inactive');
+      expect((await server.inject({ url: url + '/session', headers })).json()).toEqual({ authenticated: false });
+    } finally { release(); await server.close(); }
+  });
+
+  it('ends only the connection rejected by TLS and reports recovery only to its owner', async () => {
+    const forward = vi.fn()
+      .mockResolvedValueOnce({
+        statusCode: 200,
+        body: '{"result":{"StrValue_str":"rotated.test"}}',
+      })
+      .mockRejectedValueOnce(new UpstreamCertificateError('untrusted certificate'))
+      .mockResolvedValue({ statusCode: 200, body: '{"result":{}}' });
+    const server = buildGatewayServer({
+      loginProbe: vi.fn().mockResolvedValue(undefined),
+      rpcForwarder: forward,
+      upstreamResolver,
+    });
+
+    try {
+      const connect = async (host: string) => {
+        const login = await server.inject({
+          method: 'POST',
+          url: '/login',
+          payload: { ...loginPayload, host, allowSelfSigned: false },
+        });
+        const url = `/api/connections/${login.json().connectionId}`;
+        const headers = { cookie: login.headers['set-cookie'] as string };
+        const rpc = (method: string, params = {}) => server.inject({
+          method: 'POST',
+          url: url + '/rpc',
+          headers,
+          payload: { jsonrpc: '2.0', method, params, id: 1 },
+        });
+        return { url, headers, rpc };
+      };
+      const a = await connect('vpn.example.com');
+      const b = await connect('other.example.com');
+      const rotated = await a.rpc('RegenerateServerCert', { StrValue_str: 'rotated.test' });
+      expect(rotated.statusCode).toBe(200);
+      expect(rotated.json()).toEqual({ result: { StrValue_str: 'rotated.test' } });
+      const failed = await a.rpc('GetServerPublicCert');
+      expect(failed.statusCode).toBe(502);
+      expect(failed.headers['x-gateway-connection']).toBe('certificate-unverified');
+      expect(failed.headers['set-cookie']).toBeUndefined();
+      const session = await server.inject({ url: a.url + '/session', headers: a.headers });
+      expect(session.json()).toEqual({ authenticated: false, certificateRecovery: {
+        host: 'vpn.example.com', port: loginPayload.port, hub: loginPayload.hub,
+      } });
+      const foreign = await server.inject({ url: a.url + '/session', headers: b.headers });
+      expect(foreign.json()).toEqual({ authenticated: false });
+      const inactive = await a.rpc('Test');
+      expect(inactive.statusCode).toBe(502);
+      expect(inactive.headers['x-gateway-connection']).toBe('certificate-unverified');
+      await server.inject({ method: 'POST', url: a.url + '/logout', headers: a.headers });
+      expect((await a.rpc('Test')).headers['x-gateway-connection']).toBe('inactive');
+      expect((await b.rpc('Test')).statusCode).toBe(200);
+      expect(forward).toHaveBeenCalledTimes(3);
+      for (const [credentials] of forward.mock.calls) {
+        expect(buildRpcRequestOptions(credentials, '{}').rejectUnauthorized).toBe(true);
+      }
     } finally {
       await server.close();
     }

@@ -20,7 +20,13 @@ const jsonResponse = (body: unknown, init?: ResponseInit): Response =>
 
 describe("managed session API", () => {
   it("loads the current session", async () => {
-    const session = { authenticated: true, host: "vpn.example.com", port: 443, hub: "" };
+    const session = {
+      authenticated: true,
+      connectionId: "a".repeat(43),
+      host: "vpn.example.com",
+      port: 443,
+      hub: "",
+    };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(session));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -29,6 +35,18 @@ describe("managed session API", () => {
       cache: "no-store",
       credentials: "same-origin",
     });
+  });
+
+  it.each([
+    {},
+    { authenticated: null },
+    { authenticated: "false" },
+    { authenticated: 1 },
+    { authenticated: false, certificateRecovery: {} },
+    { authenticated: true, connectionId: "b".repeat(43), host: "other.test", port: 443, hub: "" },
+  ])("rejects an invalid status response: %j", async (body) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(body)));
+    await expect(getSession()).rejects.toThrow("invalid session status");
   });
 
   it("posts login details without keeping the password in the response shape", async () => {

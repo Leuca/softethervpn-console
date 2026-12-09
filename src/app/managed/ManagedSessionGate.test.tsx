@@ -1,16 +1,19 @@
 import * as React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type Mock, afterEach, describe, expect, it, vi } from "vitest";
 import { ManagedSessionGate, useManagedSession } from "./ManagedSessionGate";
+import { MANAGED_LOGIN_HINTS_KEY } from "./ManagedLoginForm";
 import { ManagedSession, getSession, login, logout } from "./sessionApi";
 import { connectionUrl, openConnection, rememberPosition } from "./connection";
 import { ConnectionSwitcher } from "./ConnectionSwitcher";
 import { directoryPrefix, indexConnection, knownIds } from "./connectionDirectory";
 import { ThemeProvider } from "@app/ThemeContext";
+import { createManagedRpc } from "@app/utils/vpnrpc_settings";
 
 vi.mock("./connection", async (original) => ({
   ...(await original<typeof import("./connection")>()),
+  connectionId: "a".repeat(43),
   openConnection: vi.fn(),
 }));
 
@@ -57,6 +60,7 @@ const renderGate = () =>
 describe("ManagedSessionGate", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
   });
@@ -96,6 +100,176 @@ describe("ManagedSessionGate", () => {
     expect(screen.queryByText("Managed app")).not.toBeInTheDocument();
   });
 
+  it("returns to login only for the selected connection when its certificate stops verifying", async () => {
+    const id = "a".repeat(43);
+    const other = "b".repeat(43);
+    getSessionMock.mockResolvedValue({
+      authenticated: true,
+      connectionId: id,
+      host: "vpn.example.com",
+      port: 443,
+      hub: "",
+    });
+    indexConnection(other, true);
+    rememberPosition(other, "/hubs/SALES", "?tab=users");
+    renderGate();
+    await screen.findByText("Managed app");
+    rememberPosition(id, "/settings/encryption-and-network", "");
+
+    const fetch = vi
+      .fn()
+      .mockImplementationOnce(async () => new Response(null, { status: 502 }))
+      .mockImplementation(
+        async () =>
+          new Response(null, {
+            status: 502,
+            headers: { "X-Gateway-Connection": "certificate-unverified" },
+          }),
+      );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(createManagedRpc(id).CallAsync("GetServerPublicCert", {})).rejects.toThrow(/502/);
+    await expect(createManagedRpc(other).CallAsync("GetServerPublicCert", {})).rejects.toThrow(
+      /502/,
+    );
+    expect(screen.getByText("Managed app")).toBeInTheDocument();
+
+    getSessionMock.mockResolvedValue({
+      authenticated: false,
+      certificateRecovery: { host: "vpn.example.com", port: 443, hub: "" },
+    });
+    await act(async () => {
+      await expect(createManagedRpc(id).CallAsync("GetServerPublicCert", {})).rejects.toThrow(
+        /502/,
+      );
+    });
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.getByText("Server certificate could not be verified")).toBeInTheDocument();
+    expect(screen.getByText(/Verify the server address and certificate/)).toBeInTheDocument();
+    expect(screen.queryByText("Managed app")).not.toBeInTheDocument();
+    expect(knownIds()).toEqual([other]);
+    expect(new URL(connectionUrl(id)).hash).toBe("");
+    expect(new URL(connectionUrl(other)).hash).toBe("#/hubs/SALES?tab=users");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers a sibling tab only after the gateway confirms closure, with strict TLS", async () => {
+    const current = {
+      authenticated: true as const,
+      connectionId: "a".repeat(43),
+      host: "vpn.example.com",
+      port: 4443,
+      hub: "SALES",
+    };
+    const hints = JSON.stringify({ ...current, hub: "OTHER", allowSelfSigned: true });
+    localStorage.setItem(MANAGED_LOGIN_HINTS_KEY, hints);
+    getSessionMock.mockResolvedValue(current);
+    renderGate();
+    await screen.findByText("Managed app");
+    const receiveRemoval = async (id: string) =>
+      act(async () => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: directoryPrefix + id,
+            oldValue: "1",
+            newValue: null,
+            storageArea: localStorage,
+          }),
+        );
+      });
+    await receiveRemoval("b".repeat(43));
+    expect(getSessionMock).toHaveBeenCalledTimes(1);
+    await receiveRemoval(current.connectionId);
+    expect(getSessionMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Managed app")).toBeInTheDocument();
+    getSessionMock.mockResolvedValue({ authenticated: false, certificateRecovery: current });
+    await receiveRemoval(current.connectionId);
+    expect(screen.getByText("Server certificate could not be verified")).toBeInTheDocument();
+    loginMock.mockResolvedValue(current);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Password"), "retry");
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    expect(loginMock).toHaveBeenCalledWith({
+      host: current.host,
+      port: current.port,
+      hub: current.hub,
+      password: "retry",
+      allowSelfSigned: false,
+    });
+    expect(localStorage.getItem(MANAGED_LOGIN_HINTS_KEY)).toBe(hints);
+  });
+
+  it("withholds login until a retry confirms the recovery endpoint", async () => {
+    const endpoint = { host: "strict.test", port: 4443, hub: "SALES" };
+    localStorage.setItem(
+      MANAGED_LOGIN_HINTS_KEY,
+      JSON.stringify({
+        host: "remembered.test",
+        port: 443,
+        hub: "",
+        allowSelfSigned: true,
+      }),
+    );
+    getSessionMock.mockRejectedValueOnce(new Error("503")).mockResolvedValue({
+      authenticated: false,
+      certificateRecovery: endpoint,
+    });
+    const user = userEvent.setup();
+    renderGate();
+    const retry = await screen.findByRole("button", { name: "Retry session check" });
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(loginMock).not.toHaveBeenCalled();
+    await user.click(retry);
+    expect(await screen.findByLabelText("Server host")).toHaveValue("strict.test");
+    loginMock.mockResolvedValue({ ...endpoint, authenticated: true, connectionId: "c".repeat(43) });
+    await user.type(screen.getByLabelText("Password"), "retry");
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    expect(loginMock).toHaveBeenCalledExactlyOnceWith({
+      ...endpoint,
+      password: "retry",
+      allowSelfSigned: false,
+    });
+  });
+
+  it("ignores a certificate response delivered after successful logout", async () => {
+    const id = "a".repeat(43);
+    getSessionMock.mockResolvedValue({
+      authenticated: true,
+      connectionId: id,
+      host: "private.test",
+      port: 443,
+      hub: "PRIVATE",
+    });
+    logoutMock.mockResolvedValue(undefined);
+    let deliver!: (response: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      () =>
+        new Promise<Response>((resolve) => {
+          deliver = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderGate();
+    await screen.findByText("Managed app");
+    const rpc = createManagedRpc(id).CallAsync("Test", {});
+    await user.click(screen.getByRole("button", { name: "Log out" }));
+    await screen.findByRole("button", { name: "Log in" });
+    await user.type(screen.getByLabelText("Server host"), "next.test");
+    await act(async () => {
+      deliver(
+        new Response(null, {
+          status: 502,
+          headers: { "X-Gateway-Connection": "certificate-unverified" },
+        }),
+      );
+      await expect(rpc).rejects.toThrow(/502/);
+    });
+    expect(screen.queryByText("Server certificate could not be verified")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Server host")).toHaveValue("next.test");
+    expect(knownIds(true)).toEqual([]);
+  });
+
   it("opens a fresh document bound to the login connection", async () => {
     getSessionMock.mockResolvedValue({ authenticated: false } satisfies ManagedSession);
     loginMock.mockResolvedValue({
@@ -120,7 +294,7 @@ describe("ManagedSessionGate", () => {
 
   it("also forgets disconnected locations while showing the login page", async () => {
     getSessionMock.mockResolvedValue({ authenticated: false });
-    const id = "a".repeat(43);
+    const id = "c".repeat(43);
     indexConnection(id, true);
     rememberPosition(id, "/hubs/SALES", "?tab=users");
     renderGate();

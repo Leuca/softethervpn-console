@@ -89,9 +89,18 @@ Every login returns a fresh connection ID and sets a separate `HttpOnly`,
 and logout require both that ID and the matching cookie. Concurrent logins never change
 an existing ID's server or hub. Administrator passwords stay in gateway memory.
 Each connection expires eight hours after login, on logout, or on restart.
-Activity does not extend its lifetime. Post-login upstream
-failures do not invalidate a session so temporary outages can be retried. Only
-one gateway process is supported because there is no shared session store.
+Activity does not extend its lifetime. If an upstream certificate fails
+verification, only the affected connection closes. Verify the server address
+and certificate before signing in again. The gateway drops the credentials
+immediately. The connection cookie can still retrieve the failed endpoint for
+strict re-login until logout or the original expiry. Disconnect all also clears
+recovery records known to the browser. If the gateway cannot confirm a
+connection's status, retry the session check before entering credentials.
+Recovery records have a
+separate bound equal to the live session limit; the oldest is evicted first.
+Temporary upstream outages do not
+invalidate sessions. Only one gateway process is supported because there is no
+shared session store.
 
 Production logs use Fastify's metadata-only request serializer and defensively
 redact password, authorization, cookie, and `Set-Cookie` fields. Do not add
