@@ -1,0 +1,41 @@
+policy_module(softethervpn_console, 1.0.0)
+
+type softethervpn_console_t;
+type softethervpn_console_exec_t;
+init_daemon_domain(softethervpn_console_t, softethervpn_console_exec_t)
+init_nnp_daemon_domain(softethervpn_console_t)
+
+type softethervpn_console_content_t;
+files_type(softethervpn_console_content_t)
+
+files_search_usr(softethervpn_console_t)
+# Fastify checks the spelling of asset paths by listing their directories.
+list_dirs_pattern(softethervpn_console_t, softethervpn_console_content_t, softethervpn_console_content_t)
+read_files_pattern(softethervpn_console_t, softethervpn_console_content_t, softethervpn_console_content_t)
+read_lnk_files_pattern(softethervpn_console_t, softethervpn_console_content_t, softethervpn_console_content_t)
+allow softethervpn_console_t softethervpn_console_content_t:file map;
+
+# The labeled script uses the distro Node executable as its interpreter.
+corecmd_mmap_bin_files(softethervpn_console_t)
+libs_use_ld_so(softethervpn_console_t)
+libs_use_shared_libs(softethervpn_console_t)
+miscfiles_read_localization(softethervpn_console_t)
+miscfiles_read_generic_certs(softethervpn_console_t)
+dev_read_urand(softethervpn_console_t)
+dev_rw_null(softethervpn_console_t)
+
+# Node reads cgroup limits to size its heap.
+fs_read_cgroup_files(softethervpn_console_t)
+
+# Node/V8 starts threads and uses anonymous executable memory for JIT code.
+allow softethervpn_console_t self:process { fork execmem };
+allow softethervpn_console_t self:fifo_file rw_fifo_file_perms;
+allow softethervpn_console_t self:unix_stream_socket create_stream_socket_perms;
+allow softethervpn_console_t self:tcp_socket create_stream_socket_perms;
+
+# The stock policy labels the default gateway port, 8080, http_cache_port_t.
+corenet_tcp_bind_generic_node(softethervpn_console_t)
+corenet_tcp_bind_http_cache_port(softethervpn_console_t)
+# Managed VPN servers may use any TCP port selected by the administrator.
+corenet_tcp_connect_all_ports(softethervpn_console_t)
+sysnet_dns_name_resolve(softethervpn_console_t)

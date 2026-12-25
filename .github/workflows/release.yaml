@@ -106,6 +106,7 @@ jobs:
           nodejs-packaging-bundler
           rpm-build
           rpmlint
+          selinux-policy-devel
           systemd-rpm-macros
 
       - name: Checkout

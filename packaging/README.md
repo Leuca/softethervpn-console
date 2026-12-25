@@ -43,7 +43,7 @@ files or suppress the bundler's license diagnostics globally.
 On Fedora, install the same tools used by CI:
 
 ```sh
-sudo dnf install git-core nodejs-packaging-bundler rpm-build rpmlint systemd-rpm-macros
+sudo dnf install git-core nodejs-packaging-bundler rpm-build rpmlint selinux-policy-devel systemd-rpm-macros
 ```
 
 Then build a released version from its trusted local tag:
@@ -82,3 +82,26 @@ Keep it on a private administrator network or require access through a VPN,
 reverse-proxy SSO, mutual TLS, or an administrator IP allow rule. HTTPS without
 access control is not sufficient. Network egress rules are also recommended as
 defense in depth.
+
+### Optional SELinux confinement
+
+On Fedora and CentOS Stream with targeted SELinux policy, install the matching
+`softethervpn-console-selinux` subpackage for the managed service. Stop the
+gateway before adding or removing the policy. Start it again afterward
+(`systemctl daemon-reload` first if making the change to an existing installation).
+With SELinux enforcing and the subpackage installed, the service should run in
+`softethervpn_console_t`; check with
+`ps -Z -p "$(systemctl show -p MainPID --value softethervpn-console)"`.
+The base package remains usable without the policy. The integrated console
+continues to run under SoftEther's own policy, if one is installed.
+
+The policy permits the default bind on TCP 8080 using the distro's
+`http_cache_port_t` label. Keep the loopback bind and put Nginx or another
+trusted HTTPS proxy in front. If SELinux denies Nginx proxy access to 8080,
+the distro's `httpd_can_network_relay` boolean permits that proxy role;
+the RPM does not set it or change system port labels. A different gateway
+listen port needs a compatible SELinux port label or local policy.
+
+Outbound TCP connections to VPN servers are permitted on any port. Use
+network egress rules if your installation should reach only a known set of
+VPN servers.
