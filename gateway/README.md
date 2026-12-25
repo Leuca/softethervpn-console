@@ -20,7 +20,7 @@ Run the gateway from the archive root so the default frontend path resolves:
 ```sh
 NODE_ENV=production \
 HOST=127.0.0.1 \
-PORT=8080 \
+PORT=18080 \
 TRUST_PROXY=127.0.0.1 \
 node gateway/dist/server.js
 ```
@@ -36,7 +36,7 @@ Configuration is read at startup. Changes require a gateway restart.
 | Variable        | Default         | Behavior                                                                                      |
 | --------------- | --------------- | --------------------------------------------------------------------------------------------- |
 | `HOST`          | `127.0.0.1`     | Listen address; an invalid or unavailable address prevents startup                            |
-| `PORT`          | `8080`          | Integer from 1 through 65535; invalid values prevent startup                                  |
+| `PORT`          | `18080`         | Integer from 1 through 65535; invalid values prevent startup                                  |
 | `FRONTEND_ROOT` | archive `dist/` | Absolute managed frontend directory; it must exist at startup                                 |
 | `TRUST_PROXY`   | `127.0.0.1`     | Comma-separated proxy IPs/CIDRs, or `true`; invalid entries prevent startup                   |
 | `NODE_ENV`      | unset           | Set to `production` for deployed runtime dependencies; the gateway does not otherwise read it |
@@ -73,7 +73,7 @@ location / {
     allow 10.0.0.0/8;
     deny all;
 
-    proxy_pass http://127.0.0.1:8080;
+    proxy_pass http://127.0.0.1:18080;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Host $http_host;
@@ -139,7 +139,7 @@ requests. It does not probe a SoftEther server. Check it locally before sending
 traffic to a new process:
 
 ```sh
-curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:18080/healthz
 ```
 
 - Startup failures usually indicate an invalid port, proxy entry, bind address,

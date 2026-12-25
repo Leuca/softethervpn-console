@@ -2,6 +2,7 @@
 %global frontend_dir %{_datadir}/%{name}
 %global gateway_dir %{_libexecdir}/%{name}/gateway
 %global selinux_module softethervpn_console
+%global selinux_package_dir %{_datadir}/selinux/packages/targeted
 
 Name:           softethervpn-console
 Version:        0
@@ -44,12 +45,13 @@ trusted reverse proxy.
 %package selinux
 Summary:        SELinux policy for the managed SoftEther VPN Console gateway
 Requires:       %{name} = %{version}-%{release}
+Supplements:    (%{name} and selinux-policy-targeted)
 Requires:       policycoreutils
 Requires(postun): libselinux-utils
 %{?selinux_requires_min}
 
 %description selinux
-Optional targeted SELinux policy for the systemd-managed console gateway.
+Targeted SELinux policy for the systemd-managed console gateway.
 It confines the gateway separately from the VPN server and permits
 outbound TCP connections to VPN servers on any port.
 
@@ -97,7 +99,9 @@ install -D -p -m 0644 %{SOURCE5} %{buildroot}%{_sysconfdir}/sysconfig/%{name}
 install -D -p -m 0644 packaging/selinux/selinux.conf \
     %{buildroot}%{_unitdir}/%{name}.service.d/selinux.conf
 install -D -p -m 0644 packaging/selinux/%{selinux_module}.pp.bz2 \
-    %{buildroot}%{_datadir}/selinux/packages/targeted/%{selinux_module}.pp.bz2
+    %{buildroot}%{selinux_package_dir}/%{selinux_module}.pp.bz2
+install -p -m 0644 packaging/selinux/%{selinux_module}_ports.cil \
+    %{buildroot}%{selinux_package_dir}/
 
 %post
 %systemd_post %{name}.service
@@ -112,13 +116,13 @@ install -D -p -m 0644 packaging/selinux/%{selinux_module}.pp.bz2 \
 %selinux_relabel_pre -s targeted
 
 %post selinux
-%selinux_modules_install -s targeted %{_datadir}/selinux/packages/targeted/%{selinux_module}.pp.bz2
+%selinux_modules_install -s targeted %{selinux_package_dir}/%{selinux_module}.pp.bz2 %{selinux_package_dir}/%{selinux_module}_ports.cil
 
 %posttrans selinux
 %selinux_relabel_post -s targeted
 
 %postun selinux
-%selinux_modules_uninstall -s targeted %{selinux_module}
+%selinux_modules_uninstall -s targeted %{selinux_module}_ports %{selinux_module}
 if [ "$1" -eq 0 ] && [ "${SELINUXTYPE:-}" = targeted ] && selinuxenabled; then
     # Do not leave files labeled with a type that no longer exists.
     for path in %{frontend_dir} %{_libexecdir}/%{name}; do
@@ -142,7 +146,8 @@ fi
 %files selinux
 %license LICENSE
 %{_unitdir}/%{name}.service.d/
-%{_datadir}/selinux/packages/targeted/%{selinux_module}.pp.bz2
+%{selinux_package_dir}/%{selinux_module}.pp.bz2
+%{selinux_package_dir}/%{selinux_module}_ports.cil
 
 %changelog
 # @RELEASE_CHANGELOG@

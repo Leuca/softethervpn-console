@@ -27,7 +27,8 @@ describe('gateway configuration', () => {
   });
 
   it('parses the listen port and rejects invalid values', () => {
-    expect(parsePort(undefined)).toBe(8080);
+    expect(parsePort(undefined)).toBe(18080);
+    expect(parsePort('8080')).toBe(8080);
     expect(parsePort('8443')).toBe(8443);
     expect(() => parsePort('0')).toThrow('PORT must be an integer between 1 and 65535.');
     expect(() => parsePort('65536')).toThrow('PORT must be an integer between 1 and 65535.');

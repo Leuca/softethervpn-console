@@ -28,9 +28,22 @@ required to upgrade from 2.1.0.
 **Managed mode:** Extract the managed archive into a new release directory.
 From its root, run `npm ci --omit=dev --prefix gateway` before switching the
 service to that directory. RPM installs already include these dependencies.
+The managed gateway's default listener is now `127.0.0.1:18080`.
+For archive installs, update the reverse proxy upstream to match or set
+`PORT=8080` in the gateway environment before restarting.
 Keep the frontend and gateway together: to roll back, switch both back to
 the prepared 2.1.0 installation. Restart the gateway after either change;
 this ends managed console sessions. Reload open tabs and sign in again.
+
+**RPM upgrades:** Take the console route offline at the reverse proxy before
+upgrading. RPM replaces an untouched sysconfig with the new default and
+preserves a locally modified file. After upgrading, set `PORT=8080` in
+`/etc/sysconfig/softethervpn-console` to keep the previous listener, or set
+the reverse proxy upstream to `127.0.0.1:18080` to use the new default.
+DNF can also install the gateway's SELinux policy on targeted-policy hosts.
+If you use a custom TCP port with the policy, label it as described in the
+[RPM guide](packaging/README.md#changing-the-listener-port). Restart the
+gateway and verify its listener before restoring the proxy route.
 
 **Integrated mode:** Schedule a maintenance window for both upgrade and
 rollback. Replace the console files under `/admin/manager/` with the target

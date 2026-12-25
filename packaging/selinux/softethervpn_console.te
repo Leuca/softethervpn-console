@@ -8,6 +8,9 @@ init_nnp_daemon_domain(softethervpn_console_t)
 type softethervpn_console_content_t;
 files_type(softethervpn_console_content_t)
 
+type softethervpn_console_port_t;
+corenet_port(softethervpn_console_port_t)
+
 files_search_usr(softethervpn_console_t)
 # Fastify checks the spelling of asset paths by listing their directories.
 list_dirs_pattern(softethervpn_console_t, softethervpn_console_content_t, softethervpn_console_content_t)
@@ -33,9 +36,21 @@ allow softethervpn_console_t self:fifo_file rw_fifo_file_perms;
 allow softethervpn_console_t self:unix_stream_socket create_stream_socket_perms;
 allow softethervpn_console_t self:tcp_socket create_stream_socket_perms;
 
-# The stock policy labels the default gateway port, 8080, http_cache_port_t.
 corenet_tcp_bind_generic_node(softethervpn_console_t)
+# Keep TCP 8080 available for deployments using the previous default.
 corenet_tcp_bind_http_cache_port(softethervpn_console_t)
+allow softethervpn_console_t softethervpn_console_port_t:tcp_socket name_bind;
 # Managed VPN servers may use any TCP port selected by the administrator.
 corenet_tcp_connect_all_ports(softethervpn_console_t)
 sysnet_dns_name_resolve(softethervpn_console_t)
+
+optional_policy(`
+    gen_require(`
+        type httpd_t;
+        bool httpd_can_network_relay;
+    ')
+
+    tunable_policy(`httpd_can_network_relay', `
+        allow httpd_t softethervpn_console_port_t:tcp_socket name_connect;
+    ')
+')

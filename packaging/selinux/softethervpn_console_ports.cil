@@ -1,0 +1,1 @@
+(portcon tcp 18080 (system_u object_r softethervpn_console_port_t ((s0) (s0))))

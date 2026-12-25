@@ -64,7 +64,7 @@ mock -r fedora-rawhide-x86_64 --rebuild artifacts/*.src.rpm
 
 ## Runtime
 
-The service binds to `127.0.0.1:8080` by default. Review
+The service binds to `127.0.0.1:18080` by default. Review
 `/etc/sysconfig/softethervpn-console`, configure a trusted HTTPS reverse proxy
 with administrator access control, and then enable the service:
 
@@ -83,24 +83,53 @@ reverse-proxy SSO, mutual TLS, or an administrator IP allow rule. HTTPS without
 access control is not sufficient. Network egress rules are also recommended as
 defense in depth.
 
-### Optional SELinux confinement
+### Changing the listener port
 
-On Fedora and CentOS Stream with targeted SELinux policy, install the matching
-`softethervpn-console-selinux` subpackage for the managed service. Stop the
-gateway before adding or removing the policy. Start it again afterward
-(`systemctl daemon-reload` first if making the change to an existing installation).
+Set `PORT` in `/etc/sysconfig/softethervpn-console` and keep
+`HOST=127.0.0.1`. For example, set `PORT=18081` and point the HTTPS reverse
+proxy at `http://127.0.0.1:18081`.
+
+With the SELinux policy installed, label the custom TCP port
+`softethervpn_console_port_t`. Check the current assignments with
+`sudo semanage port -l` and choose an unused port with no service-specific
+assignment. Add a local rule before restarting the service (`semanage` is in
+`policycoreutils-python-utils`):
+
+```sh
+sudo semanage port -a -t softethervpn_console_port_t -p tcp 18081
+```
+
+Restart the gateway, verify the new listener, then reload the reverse proxy
+with its updated upstream address:
+
+```sh
+sudo systemctl restart softethervpn-console.service
+curl --fail http://127.0.0.1:18081/healthz
+```
+
+Remove the local rule with `sudo semanage port -d -p tcp 18081` when you
+retire the port. Before uninstalling the SELinux subpackage, remove all
+local port rules that reference `softethervpn_console_port_t` so SELinux can
+remove the module that defines the type.
+
+### SELinux confinement
+
+On Fedora and CentOS Stream, DNF installs `softethervpn-console-selinux` by
+default when `selinux-policy-targeted` is present and the matching subpackage
+is available in the repository. When installing from local RPMs, pass both
+console RPMs to DNF to install the policy. Stop the gateway before adding or
+removing the policy. Start it again afterward (`systemctl daemon-reload`
+first if making the change to an existing installation).
 With SELinux enforcing and the subpackage installed, the service should run in
 `softethervpn_console_t`; check with
 `ps -Z -p "$(systemctl show -p MainPID --value softethervpn-console)"`.
 The base package remains usable without the policy. The integrated console
 continues to run under SoftEther's own policy, if one is installed.
 
-The policy permits the default bind on TCP 8080 using the distro's
-`http_cache_port_t` label. Keep the loopback bind and put Nginx or another
-trusted HTTPS proxy in front. If SELinux denies Nginx proxy access to 8080,
-the distro's `httpd_can_network_relay` boolean permits that proxy role;
-the RPM does not set it or change system port labels. A different gateway
-listen port needs a compatible SELinux port label or local policy.
+The module labels TCP 18080 as `softethervpn_console_port_t`. Explicit
+`PORT=8080` deployments can keep using the distro's `http_cache_port_t`
+label. The distro's `httpd_can_network_relay` boolean permits Nginx to
+connect to ports with either label.
 
 Outbound TCP connections to VPN servers are permitted on any port. Use
 network egress rules if your installation should reach only a known set of

@@ -57,7 +57,7 @@ const hasAllowedOrigin = (request: FastifyRequest): boolean => {
 };
 
 export const parsePort = (value: string | undefined): number => {
-  const port = Number(value || 8080);
+  const port = Number(value || 18080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT must be an integer between 1 and 65535.');
   }
