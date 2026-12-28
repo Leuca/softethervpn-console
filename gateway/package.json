@@ -18,14 +18,14 @@
     "type-check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@fastify/cookie": "^11.1.5",
+    "@fastify/cookie": "^11.1.6",
     "@fastify/static": "^11.0.0",
-    "fastify": "^5.12.5"
+    "fastify": "^5.12.10"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
-    "playwright-core": "1.65.2",
-    "tsx": "^4.23.15",
+    "playwright-core": "1.66.1",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   },
